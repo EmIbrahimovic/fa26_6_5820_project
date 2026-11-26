@@ -4,3 +4,4 @@ __pycache__/
 results/
 data/traces/
 data/profiles/splitwise_perf_model.csv
+external/
