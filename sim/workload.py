@@ -51,7 +51,12 @@ class Request:
     completion: float = math.nan
     decoded: int = 0
 
+    n_chunks: int = 0            # prefill steps this request took part in
+    est_span: float = math.nan   # router's estimate of prefill duration (KV production time)
+
     # Internal state.
+    prefilled: int = field(default=0, repr=False)
+    production: object = field(default=None, repr=False)  # network.Production
     reserved: bool = field(default=False, repr=False)
     flow: object = field(default=None, repr=False)
 

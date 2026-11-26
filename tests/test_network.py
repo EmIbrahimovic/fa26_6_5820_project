@@ -159,3 +159,54 @@ def test_bytes_conserved():
         assert f.sent == pytest.approx(f.size)
         assert math.isfinite(f.end_time)
     assert net.bytes_by_kind["kv"] == pytest.approx(17 * GB)
+
+
+# --- piecewise production (chunked prefill) -----------------------------------
+from sim.network import Production  # noqa: E402
+
+
+def _prod(*pieces, final=True):
+    p = Production(pieces[-1][3])
+    for i, (t0, t1, b0, b1) in enumerate(pieces):
+        p.add(t0, t1, b0, b1, final=final and i == len(pieces) - 1)
+    return p
+
+
+def test_piecewise_production_fast_link_waits_in_gap():
+    # 4 GB over [0,1], nothing over [1,2], 6 GB over [2,3]; 100 GB/s link.
+    links = mk_links(100 * GB)
+    prod = _prod((0.0, 1.0, 0.0, 4 * GB), (2.0, 3.0, 4 * GB, 10 * GB))
+    eng, net, (f,) = run_flows(links, [([0], 10 * GB, {"prod": prod})])
+    eng.run(until=1.5)
+    assert f.rate == 0.0 and f.sent == pytest.approx(4 * GB)
+    eng.run()
+    assert f.end_time == pytest.approx(3.0)
+
+
+def test_piecewise_production_slow_link():
+    # Same schedule on 2 GB/s: 2 GB sent by t=1, catches up at t=2 (4 GB),
+    # then the link is the limit: 6 GB more at 2 GB/s -> t=5.
+    links = mk_links(2 * GB)
+    prod = _prod((0.0, 1.0, 0.0, 4 * GB), (2.0, 3.0, 4 * GB, 10 * GB))
+    eng, net, (f,) = run_flows(links, [([0], 10 * GB, {"prod": prod})])
+    eng.run()
+    assert f.end_time == pytest.approx(5.0)
+
+
+def test_pieces_appended_while_flow_runs():
+    links = mk_links(100 * GB)
+    eng = Engine()
+    net = Network(eng, links)
+    prod = Production(10 * GB)
+    f = Flow([links[0]], 10 * GB, prod=prod)
+    net.add_flow(f)                      # nothing produced yet: rate 0
+
+    def piece(t0, t1, b0, b1, final):
+        prod.add(t0, t1, b0, b1, final=final)
+        net.production_changed(f)
+
+    eng.at(1.0, piece, 1.0, 2.0, 0.0, 5 * GB, False)
+    eng.at(2.5, piece, 2.5, 3.0, 5 * GB, 10 * GB, True)
+    eng.run()
+    assert f.end_time == pytest.approx(3.0)
+    assert f.sent == pytest.approx(10 * GB)

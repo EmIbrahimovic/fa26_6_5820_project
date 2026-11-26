@@ -1,0 +1,11 @@
+# Chunked vs whole-prompt prefill with long synthetic prompts (~8k, 16 output tokens).
+name: chunk_long
+base:
+  network: {nics_per_server: 1}
+  background: {load: 0.3}
+  profile: {prefill_model: fit}
+  workload: {kind: synthetic, max_requests: 1500, prompt_tokens: 8192, prompt_sigma: 0.5, output_tokens: 16, rate: 13}
+grid:
+  network.oversubscription: [4, 8]
+  instances.prefill_chunk_tokens: [null, 512, 2048]
+  router.policy: [early, late, threshold]

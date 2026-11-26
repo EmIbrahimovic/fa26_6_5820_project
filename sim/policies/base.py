@@ -18,11 +18,26 @@ class Policy:
         self.cfg = cfg
 
     def choose_prefill(self, req: "Request") -> "PrefillInstance":
-        # The router dispatches every prefill itself, so it knows prefill
-        # queues exactly; staleness only applies to network and decode state.
+        """Send the prompt where it would get its first token soonest.
+
+        The router dispatches every prefill itself, so it knows prefill
+        backlogs exactly; staleness applies only to network and decode state.
+        Whole-prompt mode: time until the instance is free + this prompt's
+        prefill. Chunked mode: steps needed to clear the instance's unfinished
+        tokens plus this prompt (first-come-first-served chunking means a new
+        prompt finishes only after everything ahead of it)."""
         now = self.sim.engine.now
         n = len(self.sim.prefill)
-        return min(self.sim.prefill, key=lambda p: (p.est_wait(now), (p.idx - req.id) % n))
+        return min(self.sim.prefill,
+                   key=lambda p: (p.est_finish(now, req.prompt_tokens), (p.idx - req.id) % n))
+
+    def prefill_span(self, req: "Request") -> float:
+        """Expected time from this request's first prefill chunk to its last:
+        how long its KV takes to appear, i.e. the overlap early binding gets.
+        Whole-prompt mode: its prefill time. Chunked mode: longer when the
+        instance is busy, since its chunks share steps with other prompts."""
+        p = self.sim.prefill_by_inst[req.prefill_inst]
+        return p.est_span(self.sim.engine.now, req.prompt_tokens)
 
     def on_arrival(self, req: "Request", view: "View") -> Optional["DecodeInstance"]:
         return None

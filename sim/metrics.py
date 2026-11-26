@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 FIELDS = [
     "id", "arrival", "prompt_tokens", "output_tokens", "prefill_inst", "decode_inst",
     "bind_mode", "bind_time", "path_kind", "rho_est", "est_bw", "kv_bytes",
-    "prefill_start", "prefill_end", "prefill_time", "mem_reserved",
+    "prefill_start", "prefill_end", "prefill_time", "n_chunks", "est_span", "mem_reserved",
     "transfer_start", "transfer_end", "second_token", "completion",
 ]
 
@@ -80,6 +80,7 @@ def summarize(sim: "Simulation") -> dict:
     rhos = [r.rho_est for r in done if not math.isnan(r.rho_est)]
     out["rho_est_median"] = percentile(rhos, 50)
     out["rho_est_p10"] = percentile(rhos, 10)
+    out["prefill_chunks_mean"] = sum(r.n_chunks for r in done) / max(len(done), 1)
     out["frac_early"] = sum(r.bind_mode == "early" for r in done) / max(len(done), 1)
     for k in ("server", "rack", "cross"):
         out[f"frac_{k}"] = sum(r.path_kind == k for r in done) / max(len(done), 1)

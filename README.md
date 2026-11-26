@@ -61,7 +61,10 @@ override any of them with `--set dotted.key=value` or in a sweep's `grid`.
    The fabric is sized from `nics_per_server` (default 8, one per GPU);
    oversubscription is relative to that.
 4. **Topology**: 4 servers per rack (4 racks), 4 spines.
-5. **Prefill batching**: queued prompts batched up to 8192 tokens.
+5. **Prefill batching**: by default, queued prompts batched whole up to 8192
+   tokens. Set `instances.prefill_chunk_tokens` (e.g. 2048) for chunked
+   prefill: every step is a token budget filled first-come-first-served, long
+   prompts are split across steps, and KV is produced chunk by chunk.
 6. **First token** comes straight from prefill; the second needs the KV at
    the decode instance and one decode iteration.
 
@@ -71,8 +74,14 @@ Other modelling choices worth knowing:
   H100, TP=4 (same KV layout as Llama-3.1-70B). Prefill beyond 8k tokens is
   extrapolated with a quadratic fit; decode adds a memory-bandwidth term for
   context beyond the measured ~640 tokens.
-* **Streaming** is a fluid: KV appears at a constant rate during prefill.
-  This ignores the last layer's tail (≤1/80 of prefill time).
+* **Streaming** is a fluid: KV appears at a constant rate within each
+  prefill step (one step for whole prompts, one per chunk otherwise). This
+  ignores the last layer's tail (≤1/80 of a step).
+* **Chunked prefill cost** uses the smooth fit of the timing table: about
+  21 ms fixed per forward pass, a per-token term, and attention over each
+  chunk's context. Splitting a prompt into k chunks costs (k−1) × 21 ms extra.
+  The fit is +11–14% above the table for 0.5–2k-token prompts, so compare
+  chunked runs against whole-prompt runs with `profile.prefill_model: fit`.
 * **Decode memory** must be reserved before KV moves. Early binding reserves
   it on arrival, so memory is held through prefill queueing and prefill.
 * **Background traffic** stays on the leaf–spine core, is rate-limited

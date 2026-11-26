@@ -19,7 +19,7 @@ class ThresholdBinding(Policy):
 
     def on_arrival(self, req, view):
         perf = self.sim.perf
-        t_pf = perf.prefill_time(req.prompt_tokens)
+        t_pf = req.est_span = self.prefill_span(req)
         dec, bw = self.router.best_decode(view, req, overlap=t_pf)
         rho = bw / (perf.kv_bytes(req.prompt_tokens) / t_pf)
         if rho >= self.theta:

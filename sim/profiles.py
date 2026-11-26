@@ -77,8 +77,15 @@ class PerfModel:
         self.a, self.b, self.c = _fit_quadratic(self.px, self.py)
         # Only use a non-negative quadratic term for batch correction.
         self.c = max(self.c, 0.0)
+        # "table": interpolate the measurements (default). "fit": the smooth
+        # quadratic a + b*n + c*n^2 everywhere. Chunked prefill always uses the
+        # fit (see prefill_step_time), so whole-vs-chunked comparisons should
+        # run the whole-prompt baseline with "fit" too.
+        self.use_fit = p.get("prefill_model", "table") == "fit"
 
     def prefill_time(self, n: float) -> float:
+        if self.use_fit:
+            return self.a + self.b * n + self.c * n * n
         if n <= self.px[-1]:
             return _interp(self.px, self.py, n)
         # Continuous extrapolation: shift the quadratic fit to meet the table.
@@ -86,11 +93,34 @@ class PerfModel:
         return self.py[-1] + fit(n) - fit(self.px[-1])
 
     def prefill_time_batch(self, lens: list[int]) -> float:
+        """Whole prompts run together in one forward pass (whole-prompt mode).
+        Table time for all tokens, minus the cross-prompt attention a single
+        long prompt would have paid; a lone prompt costs exactly the table."""
+        if self.use_fit:
+            return self.prefill_step_time([(0, n) for n in lens])
         if len(lens) == 1:
             return self.prefill_time(lens[0])
         tot = sum(lens)
         cross = tot * tot - sum(n * n for n in lens)
         return max(self.prefill_time(tot) - self.c * cross, max(self.prefill_time(n) for n in lens))
+
+    def prefill_step_time(self, chunks: list[tuple[int, int]]) -> float:
+        """One chunked-prefill forward pass over chunks given as (offset,
+        length): `length` new tokens of a prompt whose first `offset` tokens
+        were processed in earlier steps.
+
+        Uses the smooth fit of the table, a + b*tokens + c*attention, where a
+        (~21 ms) is the fixed cost of a forward pass and each chunk's attention
+        covers its own tokens and the earlier ones: (o+l)^2 - o^2. Splitting a
+        prompt into k chunks therefore costs exactly (k-1)*a extra. The fit,
+        not the table, is used here because the table's point-to-point noise
+        (e.g. 4096 tokens is 16% above twice 2048) would otherwise decide
+        whether chunking looks cheap or expensive. Against the table the fit
+        is +14% at 512 tokens, +11-12% at 1-2k, -5% at 4k and 0% at 8k.
+        """
+        tot = sum(l for _, l in chunks)
+        attn = sum((o + l) ** 2 - o ** 2 for o, l in chunks)
+        return self.a + self.b * tot + self.c * attn
 
     def decode_iter_time(self, batch: int, ctx_tokens: float) -> float:
         if batch <= 0:

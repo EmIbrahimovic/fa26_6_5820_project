@@ -1,0 +1,14 @@
+# Chunked vs whole-prompt prefill on the bursty, prefill-heavy Azure code trace.
+# All runs use the fitted prefill cost (chunked mode always does), so the only
+# difference between rows is the chunk budget (null = whole-prompt batches).
+name: chunk_code
+base:
+  network: {nics_per_server: 1}
+  background: {load: 0.3}
+  profile: {prefill_model: fit}
+  workload: {kind: trace, path: data/traces/azure_code_2023.csv, max_requests: 2000}
+grid:
+  workload.target_rps: [40, 70]
+  network.oversubscription: [4, 8]
+  instances.prefill_chunk_tokens: [null, 512, 2048]
+  router.policy: [early, late, threshold]

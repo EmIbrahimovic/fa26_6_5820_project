@@ -40,9 +40,12 @@ profile:
   decode_csv: data/profiles/decode_llama70b_h100_tp4.csv
   decode_ref_ctx: 640        # context per request at which decode table was measured
   decode_eff_hbm_GBps: 8000  # effective HBM bw of a TP=4 instance for extra KV reads
+  prefill_model: table       # table: interpolate measurements; fit: smooth a+b*n+c*n^2
+                             # (chunked prefill always uses the fit)
 
 instances:
-  prefill_max_batch_tokens: 8192  # batch queued prompts up to this many tokens
+  prefill_max_batch_tokens: 8192  # whole-prompt mode: batch queued prompts up to this many tokens
+  prefill_chunk_tokens: null      # set (e.g. 2048) for chunked prefill: token budget per step
   decode_kv_capacity_gb: 150      # KV memory per decode instance (4x80GB - weights - slack)
   decode_max_batch: 256
 

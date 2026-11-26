@@ -43,9 +43,22 @@ PURPOSE = {
     "prefill_heavy_long": "Prefill-heavy, short-output requests with long prompts and smooth Poisson "
                           "arrivals. It is the counterpart to the Azure code sweep: same output shape, "
                           "longer prompts, no bursts.",
+    "chunk_code": "Chunked prefill on the bursty Azure code trace: does splitting prompts into fixed token "
+                  "budgets change TTFT, the KV production pattern, and which binding policy wins? All runs use "
+                  "the fitted prefill cost so only the chunk budget differs ('whole' = no chunking).",
+    "chunk_long": "Chunked prefill with long synthetic prompts (~8k tokens) and smooth arrivals at high "
+                  "prefill load.",
 }
 
 TAKEAWAY = {
+    "chunk_code": "Chunking raises TTFT (+7% at a 2,048 budget, +60-90% at 512) because a prefill-only node "
+                  "gains nothing from it and pays ~21 ms per extra forward pass. It shifts the binding result in "
+                  "both directions: at 4:1, early binding now wins (its KV is produced more slowly, so rho rises "
+                  "and more of the transfer hides); at 70 req/s and 8:1, late binding's lead grows from 3% to "
+                  "15-18%.",
+    "chunk_long": "With a 2,048 budget the result matches whole-prompt mode (early wins at 4:1 and 8:1). At 512 "
+                  "the prefill instances saturate (utilisation 0.94-0.97) and late binding narrowly wins at 8:1; "
+                  "that cell is dominated by prefill queueing.",
     "smoke": "Early binding wins all four cells. The gap grows with oversubscription (about 25% at 8:1).",
     "oversub_bg": "Early binding wins every one of the 12 settings, including those where the median "
                   "rho is well below 1. Every transfer crosses the same congested rack uplinks, so late "
@@ -72,6 +85,7 @@ LABELS = {
     "router.staleness_s": "Router staleness (s)",
     "background.duty_cycle": "Background duty cycle",
     "network.kv_flow_max_gbps": "Per-transfer cap (Gb/s)",
+    "instances.prefill_chunk_tokens": "Prefill chunk budget (tokens)",
     "workload.path": "Trace",
 }
 
@@ -124,6 +138,8 @@ def value_label(key: str, v) -> str:
         return f"{fmt_num(float(v))}:1"
     if key == "background.load":
         return f"{float(v) * 100:.0f}%"
+    if key == "instances.prefill_chunk_tokens":
+        return "whole" if v in (None, "", "None") else f"{fmt_num(float(v))}"
     if key == "workload.path":
         return TRACE_NAMES.get(Path(str(v)).name, str(v))
     return fmt_num(v if not isinstance(v, (int, float)) else float(v))
@@ -144,7 +160,7 @@ def load_sweeps():
                 sw["_rows"] = list(csv.DictReader(fh))
             sw["_mtime"] = res.stat().st_mtime
         sweeps.append(sw)
-    order = ["smoke", "oversub_bg", "prefill_heavy_code", "prefill_heavy_long"]
+    order = ["smoke", "oversub_bg", "prefill_heavy_code", "prefill_heavy_long", "chunk_code", "chunk_long"]
     sweeps.sort(key=lambda s: (not s["_has_results"], order.index(s["name"]) if s["name"] in order else 99))
     return sweeps
 
@@ -597,6 +613,14 @@ def experiment_section(sw: dict, perf: PerfModel) -> str:
          "Prefill instances fill servers 0–7 (racks 0–1), decode instances servers 8–15 (racks 2–3), so every "
          "transfer goes instance NIC → leaf → spine → leaf → instance NIC." if cfg["cluster"]["placement"] == "by_server"
          else "", False),
+        ("Prefill scheduling",
+         (f"chunked, budgets {', '.join(value_label('instances.prefill_chunk_tokens', v) for v in grid['instances.prefill_chunk_tokens'])} tokens per step"
+          if "instances.prefill_chunk_tokens" in grid else
+          f"whole prompts, batched up to {cfg['instances']['prefill_max_batch_tokens']:,} tokens"),
+         ("Cost: " + ("smooth fit of the timing table (about 21 ms per forward pass + per-token + attention)"
+                      if cfg["profile"].get("prefill_model") == "fit" or "instances.prefill_chunk_tokens" in grid
+                      else "measured timing table, interpolated") + "."),
+         "instances.prefill_chunk_tokens" in varied),
         ("Router", f"snapshot every {rt['staleness_s'] * 1000:g} ms; decode choice: <code>{esc(rt['decode_select'])}</code>",
          f"Scores each decode instance by estimated exposed transfer time + decode step time, plus "
          f"{rt['mem_wait_penalty_s']} s if it lacks free KV memory. Threshold policy binds early iff "
@@ -655,6 +679,8 @@ def experiment_section(sw: dict, perf: PerfModel) -> str:
 
 
 TITLES = {
+    "chunk_code": "Chunked prefill: Azure code trace",
+    "chunk_long": "Chunked prefill: long synthetic prompts",
     "smoke": "Smoke test",
     "oversub_bg": "Oversubscription × background load",
     "prefill_heavy_code": "Prefill-heavy: Azure code trace",
@@ -929,6 +955,8 @@ def build() -> str:
         <code>by_server</code> placement, so all KV transfers cross racks and share the same uplinks.</li>
         <li>The Mooncake trace's timestamps are quantised to ~3 s, so its requests arrive in groups of ~17.
         Its sweeps are bursty even though the mean rate is only about 5.5 req/s.</li>
+        <li>Chunked prefill (the last two sweeps) raises TTFT on prefill-only nodes and pushes the binding result
+        both ways: early binding gains at moderate congestion, late binding's lead grows on the bursty trace at 8:1.</li>
         <li>Background traffic was always steady (duty cycle 1). Bursty background, router staleness, and
         rack-mixed placement have not been tested yet.</li>
       </ul>

@@ -22,7 +22,7 @@ from .background import BackgroundTraffic
 from .config import ROOT
 from .engine import Engine
 from .instances import DecodeInstance, PrefillInstance
-from .network import INF, Flow, Network
+from .network import INF, Flow, Network, Production
 from .policies import make_policy
 from .profiles import PerfModel
 from .router import Router
@@ -61,6 +61,11 @@ class Simulation:
         self.perf = PerfModel(cfg, root)
 
         inst_cfg = cfg["instances"]
+        chunk = inst_cfg.get("prefill_chunk_tokens")
+        if chunk:
+            # Chunked steps are costed with the smooth fit (see PerfModel.prefill_step_time);
+            # use it for whole-prompt estimates too so the two stay consistent.
+            self.perf.use_fit = True
         cap_tokens = int(float(inst_cfg["decode_kv_capacity_gb"]) * 1e9 / self.perf.kv_bytes_per_token)
         self.roles = assign_roles(self.topo, cfg["cluster"]["pd_ratio"], cfg["cluster"]["placement"])
         self.prefill: list[PrefillInstance] = []
@@ -68,11 +73,12 @@ class Simulation:
         for i, role in enumerate(self.roles):
             if role == "prefill":
                 self.prefill.append(PrefillInstance(len(self.prefill), i, self,
-                                                    int(inst_cfg["prefill_max_batch_tokens"])))
+                                                    int(inst_cfg["prefill_max_batch_tokens"]), chunk))
             else:
                 self.decode.append(DecodeInstance(len(self.decode), i, self, cap_tokens,
                                                   int(inst_cfg["decode_max_batch"])))
         self.decode_by_inst = {d.inst: d for d in self.decode}
+        self.prefill_by_inst = {p.inst: p for p in self.prefill}
 
         cap = cfg["network"].get("kv_flow_max_gbps")
         self.kv_flow_cap = float(cap) * 1e9 / 8 if cap else INF
@@ -99,6 +105,7 @@ class Simulation:
         if self._next_arrival < len(self.requests):
             self.engine.at(self.requests[self._next_arrival].arrival, self._arrive)
         req.kv_bytes = self.perf.kv_bytes(req.prompt_tokens)
+        req.production = Production(req.kv_bytes)
         p = self.policy.choose_prefill(req)
         req.prefill_inst = p.inst
         view = self.router.view()
@@ -111,6 +118,11 @@ class Simulation:
     def on_prefill_start(self, req: Request) -> None:
         if req.reserved and req.flow is None:
             self._start_transfer(req)
+
+    def on_production(self, req: Request) -> None:
+        """A prefill step produced another piece of this request's KV."""
+        if req.flow is not None:
+            self.net.production_changed(req.flow)
 
     def on_prefill_done(self, req: Request) -> None:
         if req.decode_inst < 0:
@@ -131,7 +143,7 @@ class Simulation:
         req.bind_time = self.engine.now
         req.path_kind = self.topo.path_kind(req.prefill_inst, dec.inst)
         if mode == "early":
-            rate = req.kv_bytes / self.perf.prefill_time(req.prompt_tokens)
+            rate = req.kv_bytes / req.est_span  # expected KV production rate
         else:
             rate = req.est_bw
         self.router.note_bind(view, req, dec, min(rate, req.est_bw))
@@ -141,11 +153,12 @@ class Simulation:
     def _start_transfer(self, req: Request) -> None:
         now = self.engine.now
         links = self.topo.path(req.prefill_inst, req.decode_inst, key=req.id)
-        streaming = req.bind_mode == "early" and now < req.prefill_end
+        # Early binding streams KV while prefill still produces it; otherwise
+        # (late binding, or memory granted only after prefill) send it in one go.
+        streaming = req.bind_mode == "early" and not req.production.complete_by(now)
         flow = Flow(
             links, req.kv_bytes, kind="kv", cap=self.kv_flow_cap, on_done=self._transfer_done, meta=req,
-            prod_start=req.prefill_start if streaming else None,
-            prod_end=req.prefill_end if streaming else None,
+            prod=req.production if streaming else None,
         )
         req.flow = flow
         req.transfer_start = now
