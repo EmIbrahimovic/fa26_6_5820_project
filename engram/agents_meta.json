@@ -1,0 +1,10 @@
+{
+ "_note": "Recorded by the orchestrator: runtime, scoring regime and orchestrator actions per agent. The harness does not capture these itself when agents run as Claude Code subagents.",
+ "1": {"runtime": "Claude Code subagent (general-purpose), fresh context", "duration_s": 899, "tokens": 186102, "tool_calls": 43,
+       "scoring": "single ECMP salt (rescored with 3 salts afterwards)"},
+ "2": {"runtime": "Claude Code subagent (general-purpose), fresh context", "duration_s": 990, "tokens": 208696, "tool_calls": 43,
+       "scoring": "single ECMP salt (rescored with 3 salts afterwards)",
+       "orchestrator": "Moved the analysis scripts agents 1-2 wrote to the session scratchpad into analysis_scripts/."},
+ "3": {"runtime": "Claude Code subagent (general-purpose), fresh context", "duration_s": 1867, "tokens": 323927, "tool_calls": 77,
+       "scoring": "3 ECMP salts averaged"}
+}
