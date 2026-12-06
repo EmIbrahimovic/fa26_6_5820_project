@@ -1,0 +1,61 @@
+Agent 2 is finished. I made 15 full runs and 1 quick run (exp_001–exp_015, quick_005). The best raw score is **0.961646** (exp_013, re-run as the final exp_015), down from agent 1's 0.977845. Most of that drop comes from one large ECMP-lottery swing in synth_long_poisson (1.084 → 0.983) caused by an arbitrary index offset, so it is luck, not mechanism. On the 7 scenarios that are not dominated by the lottery, the real gain is 0.976 → about 0.952.
+
+The new mechanism is size-aware prefill dispatch. A static reserve of floor(N/8) prefill instances, spread over racks, takes only small prompts: those in the bottom 6.25% of recent prefill work. A big prompt may still use a reserved instance if it would finish there within 0.5 x the wait it faces on its best eligible instance. Agent 1's commitment-aware early binding is unchanged. Small prompts' queueing drops from about 1.5 s to about 0.1 s. Means fall 10–17% on the queue-bound scenarios, and p99 rises 3–6%.
+
+Files are all under engram/workspace/:
+- Final code: engram/workspace/new_algorithm.py
+- Notebook: engram/workspace/notes.md
+- Runs: engram/workspace/experiments/
+
+(Orchestrator note: the analysis scripts agents 1–2 wrote to the session scratchpad, including decomp2.py, are archived in analysis_scripts/.)
+
+## Summary for Next Agent
+### Agent Mode
+- Mode: EXPLORATION
+- Reason: I found a new lever, prefill dispatch to give small prompts priority, and mapped its mean/p99 trade-off along every knob I could think of.
+### Best Result
+- Score: 0.961646
+- Experiment: exp_015 (identical code and result to exp_013)
+- Code location: engram/workspace/new_algorithm.py
+- Approach that achieved it: static reserve of small-prompt prefill instances with a work-conserving slack rule, on top of agent 1's commitment-aware early binding (VQ decode choice)
+### What I Tried
+1. Dynamic rank exclusion: score=1.001511 (exp_002) - abandoned
+   - What I did (the idea): A prompt at work-quantile u could not use the floor(0.5·N·u) least-loaded prefill instances.
+   - Reasoning behind it (why I tried it): Prefill queueing is 70–85% of latency in code_40, pd and flowcap, and about 50% in code_70 and chunk. Prompts ≤512 tokens are 26% of requests but only 2.5% of work.
+   - Result: Almost no priority effect (code_40 q for ≤512-token prompts 1.48 → 1.38 s). The excluded set keeps changing identity, so all queues equalize back to global FIFO.
+2. Static reserve of small-prompt instances (RESERVE_FRAC=1/8, no slack): score=0.995726 (exp_003) - promising, needed a fix
+   - What I did (the idea): 2 of 16 instances (1 of 8 in pd) take only prompts in the bottom 6.25% of recent prefill work. Small prompts pick least finish time over all instances.
+   - Reasoning behind it (why I tried it): The reserve must have a fixed identity, and the small prompts' work share must be below its capacity share, so its queue stays short.
+   - Result: Small prompts' q 1.48 → 0.03 s. But p99 rose (pd 9.28 → 10.87, flowcap 5.39 → 6.33) because the reserved capacity sat idle while big prompts queued.
+3. Work-conserving slack rule added to item 2: score=0.974125 (slack 0.25, exp_004) / 0.973285 (slack 0.5, exp_006) / 0.961646 (slack 0.5 with reserved set shifted by one index, exp_013 = final exp_015) - working
+   - What I did (the idea): A big prompt may also use a reserved instance if it finishes there within slack x its wait on the best eligible instance.
+   - Reasoning behind it (why I tried it): Give big prompts the reserved capacity back during bursts while keeping the reserved queues at most slack x the unreserved backlog.
+   - Result (exp_013): code_40 0.907 (mean 2.42 → 2.14), pd 0.976 (4.38 → 3.86), flowcap 0.964, code_70 0.907 (6.08 → 5.50), chunk 0.908 (6.25 → 5.56). conv and rackmixed about 1.0.
+   - Hyperparameters: RESERVE_FRAC=0.125, RESERVE_SLACK=0.5, SMALL_LOAD=0.5, SIZE_WINDOW=1000, RES_OFF=1. Agent 1's constants are unchanged.
+4. Class-width sweep SMALL_LOAD {0.25, 0.5, 1.0}: 0.977603 / 0.973285 / 0.976236 (exp_008/006/007) - 0.5 kept
+   - At 1.0 the small class itself fills the reserve during bursts. At 0.25 fewer requests benefit, and p99 is the same.
+5. Two nested tiers (tier k takes u < k/16): score=0.965890 (exp_010) - equal within noise
+   - Its raw score looks best only because mc happened to come out well (mc 0.924). On the 7 non-lottery scenarios it is 0.9573 vs 0.9524 for exp_006: more mean gain, more p99 cost.
+6. Reserve of 1/16 of instances (1 of 16): score=0.978929 (exp_011) - worse; less mean gain, p99 not much better.
+7. Spill rule on the reserved instance's start time instead of finish time: score=0.987137 (exp_009) - worse; idle reserved instances take big prompts and small prompts lose priority.
+8. Tail protection (stop reserving when wait ≥ 0.8 x max wait seen so far): score=0.981638 (exp_012) - abandoned
+   - p99 returned to baseline but the mean gain disappeared, because nearly every wait during a burst's growth is near the running max.
+9. Wild card, pure SITA-E (4 size groups over all instances, with slack spill): score=1.002086 (exp_014) - abandoned; losing the shared pool kills p99 (pd 10.94, flowcap 6.43).
+### Key Insights
+- The ECMP lottery is large and also hits prefill placement. The spine hash includes the source instance, so moving prompts between instances reshuffles spines. Shifting the reserved set from {0,8} to {1,9} moved synth 1.084 → 0.983 and the total 0.9733 → 0.9616, with the other 7 scenarios unchanged. Judge changes on the geo-mean excluding synth and mc, and on mean-only and p99-only geo-means (script: Archive/agent_2/analysis_scripts/decomp2.py; rebuildable from refs.json and results/scenarios.csv).
+- Priority through dispatch is the only prefill lever: queues are FIFO and committed at arrival. A reserved set works only with a fixed identity, a class work share below its capacity share, and some work conservation.
+- There is a mean/p99 trade-off at about 1:1 at the margin. At a burst peak the unreserved backlog is about W/(N − k(1−slack)) instead of W/N, which is +6.7% for N=16, k=2, slack 0.5. That matches the observed p99 rise. Every knob I tried (slack, class width, tiers, k) slid along this frontier. Mean/p99 geo-means excluding the lottery scenarios: agent 1 0.978/0.974, exp_004 0.873/1.042, exp_006 0.902/1.006, exp_013 0.900/1.005, exp_010 0.884/1.037.
+- Total prefill busy time did not change (pd 337.5 vs 337.9 s), so there is no batching-efficiency loss. The reserved instance was busy 84% vs 100% in pd's t=70–80 burst: it idles at the start and end of a burst, and nothing can be moved once the burst ends.
+- conv, rackmixed and pd binding are at the floor. code_70 and chunk are network-bound (core at about 50 GB/s); the prefill priority also cut their exposure (2.47 → 2.29 s) because small KV caches enter the network first.
+### Recommended Next Steps
+1. Move the mean/p99 frontier rather than slide along it. The p99 cost is reserved capacity withheld at burst peaks, so try making the slack depend on something the router can see that predicts whether more small prompts will arrive soon, e.g. the small-prompt arrival rate over the last ~1 s. Withhold capacity only while small prompts keep coming. My max-wait tail rule (exp_012) was too blunt.
+2. Do not try to separate exp_006, exp_010 and exp_013 by dev score; the differences are lottery. If you change placement, run at least two reserve offsets (RES_OFF) and compare the non-lottery geo-mean.
+3. Untested robustness question: test scenarios with other P:D ratios or prompt distributions. The reserve now switches off below 8 prefill instances (floor(N/8)). A steady high-load, heavy-tailed scenario would show whether the p99 cost grows there.
+4. For network-bound code_70 and chunk, agent 1's suggestion still stands (online core-capacity estimate in the VQ). Note that delaying big transfers loses bandwidth under processor-sharing, so prefill-side "network slack" ideas are risky.
+### Approaches That Didn't Work (and Why)
+- Dynamic exclusion of the k least-loaded instances: the reserved set has no fixed identity, so queues equalize back to global FIFO.
+- Reserve without work conservation: idle reserved capacity during bursts, p99 +14–17%.
+- Spill on the reserved instance's start time: idle reserved instances take big prompts, so small prompts lose priority.
+- Tail protection based on max wait: bursts spend most of their growth near the running max, so the priority vanishes.
+- Pure SITA-E: losing the shared pool hurts p99 badly, and size-variance reduction is not where the gain is.
+- Larger (SMALL_LOAD 1.0) or smaller (0.25, or k=1 of 16) small class or reserve: worse than bottom 6.25% of work with k=N/8.

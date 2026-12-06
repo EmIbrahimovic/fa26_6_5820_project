@@ -1,0 +1,12 @@
+score: 1.001511
+status: OK
+wall_s: 9.5
+mc_oversub8_bg60: 1.064882
+code_70rps_oversub8: 0.993957
+code_40rps_oversub4: 0.946965
+code_70rps_chunk2048: 0.961823
+conv_bursty_bg_stale: 1.001146
+mc_rackmixed_oversub4: 1.005536
+synth_long_poisson: 1.048541
+code_flowcap10: 1.000229
+pd_1to3_stale1s: 0.995921

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from pathlib import Path
 
 from sim import Simulation, load_config, summarize, write_requests_csv
 from sim.config import ROOT, parse_overrides
@@ -28,7 +29,9 @@ def main() -> None:
     summary = summarize(sim)
     summary["wall_s"] = time.time() - t0
 
-    out = ROOT / cfg["output"]["dir"] / (args.name or cfg["router"]["policy"])
+    policy = str(cfg["router"]["policy"])
+    default_name = Path(policy).stem if policy.endswith(".py") else policy
+    out = ROOT / cfg["output"]["dir"] / (args.name or default_name)
     write_requests_csv(sim.requests, out / "requests.csv")
     with open(out / "summary.json", "w") as fh:
         json.dump({"config": cfg, "summary": summary}, fh, indent=2)

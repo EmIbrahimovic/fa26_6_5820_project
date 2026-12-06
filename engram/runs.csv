@@ -1,0 +1,4 @@
+agent,finished,full_runs,best_dev_score,best_exp,new_global_best,test_score,summary_ok,tampered
+1,2026-12-06T14:20:55,18,0.977479,experiments/exp_004,True,0.984759,True,False
+2,2026-12-06T14:38:58,14,0.961646,experiments/exp_013,True,0.972500,True,False
+3,2026-12-06T15:17:24,10,0.940475,experiments/exp_011,True,0.959355,True,False

@@ -1,0 +1,7 @@
+score: nan
+status: PARTIAL
+wall_s: 10.9
+mc_oversub8_bg60: 0.952203
+code_70rps_oversub8: 0.914207
+code_70rps_chunk2048: 0.918643
+synth_long_poisson: 0.978311

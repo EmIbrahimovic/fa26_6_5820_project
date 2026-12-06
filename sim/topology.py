@@ -48,6 +48,7 @@ class Topology:
         self.ips = int(c["instances_per_server"])
         self.spr = int(c["servers_per_rack"])
         self.n_spines = int(n["n_spines"])
+        self.ecmp_salt = int(n.get("ecmp_salt", 0) or 0)
         if self.n_servers % self.spr:
             raise ValueError("n_servers must be a multiple of servers_per_rack")
         self.n_racks = self.n_servers // self.spr
@@ -92,7 +93,7 @@ class Topology:
 
     # --- routing -----------------------------------------------------------
     def ecmp_spine(self, a: int, b: int, key: int) -> int:
-        h = (a * 1_000_003 + b * 7_919 + key * 104_729) & 0xFFFFFFFF
+        h = (a * 1_000_003 + b * 7_919 + key * 104_729 + self.ecmp_salt * 2_654_435_761) & 0xFFFFFFFF
         h ^= h >> 13
         h = (h * 0x5BD1E995) & 0xFFFFFFFF
         h ^= h >> 15

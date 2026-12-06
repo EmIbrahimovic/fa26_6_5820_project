@@ -1,0 +1,5 @@
+score: nan
+status: PARTIAL
+wall_s: 8.6
+mc_oversub8_bg60: 1.016459
+synth_long_poisson: 0.982742

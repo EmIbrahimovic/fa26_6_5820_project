@@ -5,3 +5,6 @@ results/
 data/traces/
 data/profiles/splitwise_perf_model.csv
 external/
+engram/workspace/
+engram/**/results/requests/
+engram/.response_*

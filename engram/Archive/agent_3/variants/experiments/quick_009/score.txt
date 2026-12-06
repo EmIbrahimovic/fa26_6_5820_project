@@ -1,0 +1,6 @@
+score: nan
+status: PARTIAL
+wall_s: 8.8
+code_70rps_oversub8: 0.875635
+code_40rps_oversub4: 0.888017
+code_70rps_chunk2048: 0.869008

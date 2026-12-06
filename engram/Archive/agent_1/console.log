@@ -1,0 +1,74 @@
+I ran 18 full simulations (3 reference runs and 15 policy runs). The best policy scores **0.977845** (exp_018), below plain early (1.0172), late (1.1487) and threshold (1.0794).
+
+**The policy:** it binds every request early. It picks the decode instance using its own record of the KV transfers it has already committed to. For each network resource it keeps a fluid queue of committed KV bytes, and adds each transfer at its estimated start time. Resources are the source and destination NICs, the source rack uplinks, the destination rack downlinks, and NVLink. The decode choice minimises estimated exposed transfer plus the router's decode step cost, with a small tie-break on destination-side backlog.
+
+**Why it works:** plain early binding loses where it does because it piles onto one destination rack. In code_70rps_chunk2048 its decode racks got 354 vs 666 GB of KV; late binding got 520/500. Early bindings for requests still waiting in a ~3 s prefill queue have no flows yet, so the view cannot see them. With the commitment record, early binding stays balanced and beats late binding there too.
+
+- The best run is 0.94–0.95 on code_70, code_40 and chunk2048, and 0.975 on mc_oversub8_bg60.
+- The other five scenarios are about 1.0. There the latency is prefill time plus one decode step (in code_flowcap10, also a transfer floor set by the 10 Gb/s per-flow cap), so the binding choice has nothing left to improve.
+
+**Noise:** mc_oversub8_bg60's p99 depends on about 6 huge prompts (70k–120k tokens). Their exposed time ranges from 0.4 to 18 s depending on which spine the hash picks. Its ratio swung between 0.90 and 1.05 across runs where the binding logic barely changed. Score differences under about 1% are noise.
+
+**The final code is not the lowest score:** exp_004 scored 0.977479, slightly lower. It is the simpler version without the extras listed below. I kept exp_018 because the 0.0004 gap is far below the noise and its extras should help on scenarios we cannot see.
+
+New files are only under engram/workspace/: new_algorithm.py, notes.md, ref_early.py and ref_late.py (copies of the built-in policies, run only to get per-request CSVs), and experiments exp_001 to exp_018.
+
+## Summary for Next Agent
+### Agent Mode
+- Mode: EXPLORATION
+- Reason: First agent; I found the main mechanism behind early binding's losses, fixed it, and mapped which other levers do and do not help.
+### Best Result
+- Score: 0.977845
+- Experiment: exp_018 (same code as exp_013/exp_017; exp_004 = 0.977479 is the simpler variant without the extras, a noise-level difference)
+- Code location: engram/workspace/new_algorithm.py
+- Approach that achieved it: always-early binding + commitment-aware decode selection (fluid virtual queues per network resource), bulk-at-start queue model, view bandwidth bound only when the transfer starts within 0.25 s, exact replay of prefill FIFO batching, memory-shortage fallback to late
+### What I Tried
+1. Commitment-aware decode selection with fluid virtual queues (VQ), always early: score=0.977479 (exp_004) - working
+   - What I did (the idea): For each resource (src NIC, dst NIC, src rack uplinks combined, dst rack downlinks combined, NVLink) the policy keeps a queue of committed KV bytes. The queue drains at an estimated KV capacity: NIC rate from cfg; core = rack uplink total x (1 - cfg background load). Commitments enter at estimated prefill start. Candidate cost = max over path resources of (start + (backlog + kv)/cap), minus (start + span), plus router.decode_cost, plus 0.2 x the destination-side term.
+   - Reasoning behind it (why I tried it): Early-bound requests waiting in a prefill queue have no flows yet, so view.nflows/used cannot see them, and view.local_* is cleared at each 10 ms snapshot. Early binding therefore herds onto one destination rack. KV GB per decode rack: chunk2048 early 354/666 vs late 520/500; code_70 early 440/580 vs late 508/512.
+   - Result: destination racks balanced (505/515). code_70 0.942, code_40 0.940, chunk 0.971, mc 0.942; the rest about 1.0.
+   - Hyperparameters: DST_TIEBREAK=0.2
+2. Network-aware prefill choice (pick the prefill instance by estimated KV arrival time; three variants): scores 0.986679 / 0.989761 / 0.984353 (exp_005/006/008) - abandoned
+   - What I did (the idea): Chose the prefill instance by estimated KV arrival time, including source-rack backlog. Variants: full trade, ties only (within 1% of best first-token time), and retest with the rate-limited queue model.
+   - Reasoning behind it (why I tried it): The source rack uplinks are the saturated resource in synth and mc.
+   - Result: synth improved once (0.959) but mc and chunk got worse. Both source racks are saturated, so moving prompts between them gains nothing, and the queue model is not accurate enough to trade first-token time.
+3. Rate-limited queue inflow (bytes enter at production rate over the prefill span): score=0.979731 (exp_007) - neutral to slightly worse; replaced
+   - What I did (the idea): Fed each commitment into the queues at its production rate instead of all at once.
+   - Reasoning behind it (why I tried it): mc has prompts of 70k–120k tokens whose KV trickles at about 1 GB/s.
+   - Result: the bulk-at-start model is better on code_* in two paired comparisons (chunk 0.971/0.952 vs 0.980/1.015). When rho < 1, a streaming flow is backlogged and behaves like a bulk flow.
+4. Exact replay of prefill FIFO batching: part of the best code - kept, small real gain
+   - What I did (the idea): Replayed each instance's batching (≤8192 tokens per batch) instead of p.est_finish's one-giant-prompt estimate.
+   - Reasoning behind it (why I tried it): For queues above 8192 tokens, the default estimate costs the whole queue as one prompt, using a quadratic extrapolation.
+   - Result: first-token time code_70 3.619→3.568 s, code_40 2.336→2.326 s, pd 4.342→4.335 s. The score moved only through mc noise.
+5. Router view bandwidth bound, delivery ≥ start + kv / router.path_bw(view): ungated 0.995480 (exp_011), gated 0.988138 (exp_012) - kept gated
+   - What I did (the idea): Added the view-based bound, first always, then only when start - now ≤ 0.25 s.
+   - Reasoning behind it (why I tried it): When there is no prefill queue, flows start at once and the view sees spine-level load and background that the queues cannot.
+   - Result: ungated helped mc but hurt code_* (stale view). Gated beat its parent (exp_010) on both mean-only and p99-only score parts.
+6. Memory-shortage fallback (late binding if every candidate lacks free KV memory): exp_010, identical to exp_009 - kept as a safety net
+   - What I did (the idea): Returned None from on_arrival when the best candidate's decode_cost includes the memory penalty.
+   - Reasoning behind it (why I tried it): Early binding holds decode memory through prefill queueing, which would hurt in memory-tight scenarios.
+   - Result: never triggers on dev (memory wait is 0 everywhere); the identical score confirms the simulator is deterministic.
+7. Wild card: SRPT-style deprioritisation (late-bind prompts ≥4096 tokens when predicted exposure > 2x span): score=1.002702 (exp_014) - abandoned
+   - What I did (the idea): Deferred large prompts to late binding when the path was predicted to be heavily backlogged.
+   - Reasoning behind it (why I tried it): Under max-min (processor-sharing) bandwidth, starting big flows later frees bandwidth for transfers whose users are already waiting.
+   - Result: synth 1.186 (mean 3.78→4.59), mc mean worse. Losing the prefill overlap costs more than the freed bandwidth returns.
+8. DST_TIEBREAK sweep {0, 0.2, 1.0}: 0.992710 / 0.977845 / 0.995213 (exp_016/013/015) - 0.2 kept
+   - What I did (the idea): Varied the weight of the destination-side tie-break term.
+   - Reasoning behind it (why I tried it): Check the sensitivity of the only tuned constant in the cost.
+   - Result: 0 loses destination balance (code_40 exposure 0.052→0.091 s); 1.0 hurts synth (mean +6%).
+### Key Insights
+- Early binding's losses are not caused by the binding time. They come from forgetting commitments: early bindings waiting for prefill are invisible to the view, which causes destination-rack herding. Once the router remembers them, early beats late in every dev scenario (frac_early = 1.00 in the best run).
+- In the network-bound scenarios (code_70, chunk2048, mc, synth) the source rack uplinks are saturated, e.g. synth ≈ 2 racks x 25 GB/s x (1 - 0.6) ≈ 20 GB/s. Any binding that keeps prefill overlap and balances destinations is near the floor. Background flows are rate-capped and get squeezed by max-min sharing, so real KV throughput exceeds cap x (1 - bg), e.g. 45–55 GB/s in code_70.
+- conv, pd, flowcap and rackmixed have near-zero exposed transfer (flowcap's 0.17 s is set by the per-flow cap). Latency there is first-token time plus one decode iteration of about 0.04–0.05 s (decode table flat below batch 32), so ratios of about 1.0 are the floor for binding.
+- The noise is large: mc's ratio swung 0.90–1.05 because its p99 depends on about 6 prompts of 70k–120k tokens whose exposed time (0.4–18 s) depends on which spine the hash picks. synth's p99 also moves ±5%. Compare variants on geo-mean mean-ratio and p99-ratio separately, and on direct parent/child pairs.
+- Per-spine imbalance from the hash is real (mc spine bytes 177–330 GB), but the router is not meant to know the hash. I did not use topo.ecmp_spine in the policy, only offline in analysis.
+### Recommended Next Steps
+1. Improve the queue model's capacity estimate: estimate available core capacity online from view.used on core links (via router._est_links / _link_est) instead of cfg background load, and model background being squeezed by max-min. Check whether the code_* exposed time drops (now 2.2–2.5 s).
+2. Use the view for decode-side state when the transfer starts soon: dec_batch/dec_ctx are already in decode_cost. Weighting the view bound smoothly by (start - now) instead of the 0.25 s hard gate may recover mc gains without hurting code_*.
+3. Prefill dispatch is the only lever left for code_*/pd, where prefill queueing is 1.7–3.7 s of the latency. Try dispatch that accounts for batching synergy among small prompts (fixed cost about 45 ms per pass). Check first-token time on code_70/pd.
+### Approaches That Didn't Work (and Why)
+- Network-aware prefill placement (3 variants): both source racks are saturated simultaneously, so there is no source-side gain to buy, and the queue model is too coarse to justify trading first-token time.
+- SRPT-style late binding of large prompts: the deferred request loses its whole prefill overlap, and the bandwidth it frees does not pay that back (synth 1.186).
+- Ungated router-view bandwidth bound: for requests that wait in a long prefill queue, the view at arrival is stale by the time the transfer starts, which brings the herding noise back (code_40 exposure 0.064→0.093 s).
+- Rate-limited queue inflow: less accurate than bulk-at-start in the saturated regime where the queue model matters.
+- DST_TIEBREAK 0 or 1.0: 0 loses destination balance when the shared source uplink dominates every candidate; 1.0 overrides the decode-cost and exposure terms (synth mean +6%).

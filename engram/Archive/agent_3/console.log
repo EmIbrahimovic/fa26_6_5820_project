@@ -1,0 +1,67 @@
+I finished Agent 3's run. The best dev score is **0.940475** (exp_011, reproduced exactly by exp_012 after I removed the dead code). The starting point, Agent 2's final code under the 3-salt scoring, scored 0.955955 (exp_001). The best code is in engram/workspace/new_algorithm.py, and the lab notebook with every run is engram/workspace/notes.md.
+
+Two of my changes are kept:
+
+- **Joint tie-break (0.9560 → 0.9514).** When prefill instances in different racks tie exactly on first-token time, each is now scored by the binding cost it would get, instead of by index order. The gain is mostly in mc and synth, where prefill is idle and the source racks are the bottleneck. It held up when I ran the same code with the reserved set shifted (RES_OFF=0), which gives a different hash draw: also about −0.5%.
+- **Tighter reserve when the network is the bottleneck (→ 0.9405).** While the router's own committed KV on the prefill racks' uplinks would take longer to drain than one full prefill batch (~0.94 s), the slack that lets big prompts use reserved instances drops from 0.5 to 0.125. code_70 improves by 3–6% and chunk2048 by 1–3%, on both hash draws. code_40, flowcap and pd are bit-identical because the rule never triggers there. This is the only change that improved both mean and p99 on the scenarios outside mc/synth.
+
+Treat about 1% as the noise floor. A tie-break change alone moved code_70 by 3% through the spine draw, so 3 salts still don't remove the lottery for these scenarios.
+
+On the RES_OFF effect the digest left unexplained: shifting the reserved set leaves TTFT and prefill queueing identical. Only network exposure changes, so it is ECMP lottery that 3 salts don't average out.
+
+Analysis scripts are in engram/workspace/analysis/. Variant files and their runs are in engram/workspace/variants/.
+
+## Summary for Next Agent
+### Agent Mode
+- Mode: EXPLORATION
+- Reason: I tested five new mechanisms (prefill externality, capped priority margin, network-slack placement, throughput-aware dispatch, rack tie-breaking) and one wild card, and kept the two that held up on two hash draws.
+### Best Result
+- Score: 0.940475
+- Experiment: exp_011 (exp_012 is the same code with dead code removed and gives the identical score)
+- Code location: engram/workspace/new_algorithm.py
+- Approach that achieved it: Agent 2's small-prompt reserve plus Agent 1's VQ early binding, with (a) a joint prefill/decode tie-break for exact prefill ties across racks and (b) a tighter reserve slack while the router's committed KV on the source uplinks takes longer to drain than one prefill batch
+### What I Tried
+1. Batch-join externality in dispatch: score=0.961601 - abandoned
+   - What I did (the idea): Cost = own finish + (number of prompts in the pending batch the new prompt joins) x the extra batch time.
+   - Reasoning behind it (why I tried it): Small prompts pay ~0.5 s of prefill time because they ride in big batches, which greedy least-finish ignores.
+   - Result: Prefill time per request fell (code_70 0.68→0.59 s) but queueing rose (2.48→2.63 s) because there were more, smaller batches and prefill busy time went up 2%. code_70 0.937, flowcap 0.975.
+2. Capped priority margin (reserved backlog lags the unreserved wait by at most 2 full-batch times): score=0.960376 - abandoned
+   - What I did (the idea): Spill limit = max(0.5·wait, wait − 2·T(8192)).
+   - Reasoning behind it (why I tried it): The p99 cost of the reserve is reserved capacity left idle at the end of large bursts.
+   - Result: pd was a pure slide along the trade-off (mean +6%, p99 −5%, same ratio). code_70 and chunk got worse on both mean and p99: less small-prompt priority hurts where the network is the bottleneck.
+3. Network slack (quick run only): big prompts take the latest-finishing instance that does not delay their FIFO-VQ network delivery - abandoned
+   - What I did (the idea): Pipeline SRPT. Big prompts should not take early prefill slots if their KV will queue in the network anyway.
+   - Reasoning behind it (why I tried it): The source uplinks are backlogged for about 20 s in code_70.
+   - Result: code_70 0.901, chunk 0.908, but synth 1.082. In a processor-sharing network a later start is not absorbed: big prompts' exposure rose 3.76→3.99 s in synth. The FIFO VQ is badly calibrated for processor sharing: it predicts ~3.5 s for every size, versus actual 0.85 s for small prompts and 7.9 s for big ones.
+4. Throughput-aware dispatch (cost = finish + (m + mu)·added busy time, mu = arrival rate × backlog / N): score=0.961927 - abandoned
+   - What I did (the idea): Raise prefill throughput in bursts by favouring batch joins.
+   - Reasoning behind it (why I tried it): Throughput is what bounds peak backlog, so a throughput gain would lower both mean and p99.
+   - Result: Busy time went up, not down (code_40 338.0→340.7 s). In the table profile T(n)/n is lowest near 2048 tokens (0.098 ms/token) and ~0.114 at 4–8k, so the efficiency the cost chased is an interpolation artefact. Queued batches already run at 0.1073 ms/token, so the real headroom is small.
+5. Rack tie-break for exact prefill ties: ru-backlog version 0.953788 (exp_007), joint version 0.951402 (exp_008) - working, kept (joint)
+   - What I did (the idea): Exact first-token ties across racks are scored by the full binding cost (_choose with that source) instead of index order.
+   - Reasoning behind it (why I tried it): Where prefill is idle (mc, synth) the source rack is the bottleneck, and source-rack remaining bytes were 17–27% imbalanced.
+   - Result: mc 0.977→0.936, synth 0.976→0.960, chunk 0.919→0.898. code_70 0.905→0.940, which an offline spine analysis attributes to a worse spine draw. With RES_OFF=0 the score moved 0.9656→0.9607, the same −0.5%.
+   - Hyperparameters: exact ties only. A near-tie window of 0.1 x own span was worse on 3 of 4 scenarios.
+6. Wild card, network-bound reserve (SAT_SLACK): view-utilisation signal 0.945840 (exp_009), VQ-backlog signal 0.945164 (exp_010), SAT_SLACK 0.25 0.940475 (exp_011) - working, kept
+   - What I did (the idea): While the mean VQ backlog of the prefill racks' uplinks divided by VQ capacity is at least T(max_batch) (~0.94 s), RESERVE_SLACK is multiplied by SAT_SLACK.
+   - Reasoning behind it (why I tried it): When the network is the slower stage, big prompts' latency is set by the network drain, so withholding prefill from them costs little. Small prompts keep priority and their small KV enters the network first.
+   - Result: code_70 0.876, chunk 0.869. Second hash draw (RES_OFF=0): code_70 0.931→0.892, chunk 0.933→0.902. code_40, pd and flowcap are bit-identical. The view-based signal also fired on pd's background bursts (noise), so I replaced it with the VQ signal.
+   - Hyperparameters: SAT_SLACK sweep on code_70/chunk: 1.0 → 0.940/0.898, 0.75 → 0.897/0.893, 0.5 → 0.907/0.877, 0.25 → 0.876/0.869, 0 → 0.906/0.868. SAT_BATCHES: 0.5 → 0.890/0.892, 1.0 → 0.876/0.869, 2.0 → 0.924/0.893.
+### Key Insights
+- RES_OFF is lottery, not a prefill effect. With RES_OFF 0 vs 1, TTFT and prefill queueing are identical (chunk 3.369/2.923 s); only exposure differs (2.208 vs 2.277 s). Prefill dynamics don't depend on the salt, and shifting the reserve permutes which instance serves which request, which draws new hash inputs. 3 salts don't average the p99 of ~15 huge transfers: expect ±3–5% on code_70, chunk, mc and synth from any change that permutes placements.
+- code_70/chunk are network-saturated for about 20 s: 60–130 concurrent KV flows per source rack, 36–47 GB/s of KV on 50 GB/s of uplinks. Under max-min sharing, big flows (7.4k tokens) see 10–15 s of exposure and make up the whole p99.
+- Delaying a prompt's prefill is absorbed by the network only when it is deeply backlogged (code_70/chunk: big prompts' q +0.25 s, exposure −0.3..−0.6 s). It is not absorbed in moderately loaded synth (~15 flows per rack). Gate any such rule on the size of the backlog.
+- Background is 4 rate-capped sub-flows per spine link and gets squeezed to the fair share once there are 3 or more KV flows on that link, so KV throughput grows with KV concurrency.
+- Mean/p99 geo-means outside mc/synth: Agent 2 0.8975/1.0058, final 0.8905/0.9885. The SAT rule shifts the mean/p99 trade-off where the network is the bottleneck; in prefill-bound scenarios (pd, flowcap) the trade stays about 1:1.
+- Reserved instances in mc are busy 14–16 s vs 47–110 s for the others, and mc_rackmixed TTFT is 1.713 vs 1.700 for early: the reserve wastes capacity with long prompts. It is small (0.8%) but is the reason rackmixed sits at 1.003.
+### Recommended Next Steps
+1. Build a processor-sharing network estimate to replace the FIFO VQ for timing decisions. Delay for a size-s flow ≈ (s + Σ_i min(r_i, s))/C, from per-flow commitments per source rack. It would give a calibrated, size-dependent version of the SAT rule (e.g., an adaptive slack or class width) and a better decode/rack choice. Check with analysis/vq_acc.py.
+2. Fix the reserve for long-prompt workloads (mc/rackmixed). Let a big prompt use an idle reserved instance when the recent small-class arrival rate × its span is below about 1 expected small arrival. This should recover mc/rackmixed TTFT without touching the code trace.
+3. Judge every placement change on two hash draws (RES_OFF 0 and 1, or another harmless permutation) and on the mean-only/p99-only geo-means (analysis/decomp.py). Single-run differences under ~2% on code_70, chunk, mc or synth are not evidence.
+### Approaches That Didn't Work (and Why)
+- Batch-join externality penalty: fewer joins means more batches and more busy time, so queueing grows at high load.
+- Throughput-aware dispatch (rewarding low added busy time): the efficiency it chases is a profile-interpolation artefact (T(n)/n lowest at 2048 tokens), and busy time went up.
+- Network-slack / latest-fit placement of big prompts: a processor-sharing network does not absorb later starts unless deeply backlogged (synth 1.082), and the FIFO VQ mispredicts by size.
+- Capped priority margin and Agent 2's slack/class knobs in prefill-bound scenarios: they only slide along the 1:1 mean/p99 trade-off. Less priority hurts both metrics in network-bound scenarios.
+- Near-tie (tolerance) joint tie-break: bounded trading of first-token time for network was worse on 3 of 4 scenarios, consistent with Agent 1's dead end.
+- View-utilisation saturation signal: it fires on background bursts (pd) that the policy should not react to. The VQ backlog signal is cleaner.

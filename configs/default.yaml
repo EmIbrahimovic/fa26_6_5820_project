@@ -23,6 +23,7 @@ network:
   oversubscription: 1.0      # leaf down:up capacity ratio (1, 2, 4, 8 ...)
   nvlink_GBps: 900           # intra-server transfers
   kv_flow_max_gbps: null     # optional per-transfer cap (e.g. transfer-engine limit)
+  ecmp_salt: 0               # changes which spine the ECMP hash picks per flow (0 = original hash)
 
 background:
   load: 0.0                  # mean offered load as a fraction of leaf uplink capacity

@@ -98,6 +98,12 @@ class Flow:
         "prod", "caught_up", "start_time", "end_time", "next_t", "next_kind",
     )
 
+    # Hash by the network-assigned id (set before a flow enters any set), not
+    # by memory address: set iteration order then depends only on the event
+    # sequence, so results are identical across processes and pool workers.
+    def __hash__(self) -> int:
+        return self.id
+
     def __init__(
         self,
         links: list[Link],

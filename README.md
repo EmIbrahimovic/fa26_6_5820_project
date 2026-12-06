@@ -106,4 +106,9 @@ Not done:
 * **§5.3/5.4**: reproducing DistServe / NetKV / ObjectCache trends and
   cross-checking against LLMServingSim 2.0.
 * **Fitting the threshold rule** (§6, week 6). The `threshold` policy exists
-  with a fixed `router.threshold` (default 1.0).
+  with a fixed `router.threshold` (default 1.0). Instead of fitting it, the
+  binding policy is now searched for with an Engram-style agent harness, see
+  [engram/README.md](engram/README.md). Its best policy so far,
+  [engram/best/policy.py](engram/best/policy.py), beats both early and late
+  binding on held-out scenarios
+  (`--set router.policy=engram/best/policy.py`).
