@@ -1,7 +1,7 @@
 # Early vs. late decode binding in disaggregated LLM serving
 
 A flow-level, discrete-event simulator for the question in
-[paper/main.tex](paper/main.tex): when should the router bind a request to a
+[paper/proposal.tex](paper/proposal.tex): when should the router bind a request to a
 decode instance? Early, on arrival, with layer-wise KV streaming during
 prefill; or late, after prefill, using fresher congestion information? The
 design follows [SIMULATOR_PLAN.md](SIMULATOR_PLAN.md).

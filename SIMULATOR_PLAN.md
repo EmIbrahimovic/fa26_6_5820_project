@@ -1,6 +1,6 @@
 # Simulator Plan
 
-A plain-language plan for the simulator described in [paper/main.tex](paper/main.tex).
+A plain-language plan for the simulator described in [paper/proposal.tex](paper/proposal.tex).
 
 ---
 
