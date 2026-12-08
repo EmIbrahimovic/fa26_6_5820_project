@@ -3,6 +3,9 @@
 # memory and raise load to see whether that hold costs early binding.
 # Note: with 20 GB, requests whose prompt + output exceed ~61k tokens are
 # dropped at load time (the same requests for every policy).
+# 8 disjoint 1,000-request windows (not 4): this is the one regime where
+# late binding beat early in every window of the first batch, but with 4
+# windows the interval still touched zero.
 name: memory_pressure
 title: "Decode memory pressure"
 question: "Does early binding's memory reservation during prefill queueing hurt it when decode memory is scarce?"
@@ -14,6 +17,6 @@ base:
 grid:
   instances.decode_kv_capacity_gb: [150, 20]
   workload.rate_scale: [1, 2]
-  workload.skip: [0, 5000, 10000, 15000]
+  workload.skip: [0, 2500, 5000, 7500, 10000, 12500, 15000, 17500]
   seed: [1]
   router.policy: [early, late, threshold, jit]

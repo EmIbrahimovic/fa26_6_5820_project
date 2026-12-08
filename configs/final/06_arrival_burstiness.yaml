@@ -1,4 +1,4 @@
-# Azure-code-like requests (median prompt 1.5k, 16 output tokens) with the
+# Azure-code-like requests (mean prompt 1.5k, median ~900; 16 output tokens) with the
 # arrival burstiness controlled directly: gap CV 1 = Poisson, 12 ~ the Azure
 # code trace. Separates burstiness from the trace's other properties.
 name: arrival_burstiness
