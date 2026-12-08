@@ -9,7 +9,7 @@ and varying the NIC speed.
 """
 import pytest
 
-from analysis.math_model import predict_second_token
+from analysis.math_model import late_beats_early, late_win_bw_ratio, late_win_rho, predict_second_token
 from sim import Simulation, load_config, summarize
 from sim.workload import Request
 
@@ -56,3 +56,40 @@ def test_full_run_completes_all_requests():
         m = summarize(Simulation(cfg).run())
         assert m["n_completed"] == m["n_requests"] == 150
         assert m["bg_carried_load"] > 0
+
+
+def test_late_win_threshold_values():
+    assert late_win_rho(0.5) == pytest.approx(1.0)
+    assert late_win_rho(0.25) == pytest.approx(1 / 3)
+    assert late_win_bw_ratio(0.5) == pytest.approx(2.0)
+    assert late_win_rho(1.0) == float("inf")
+    assert late_win_rho(3.0) == float("inf")
+
+
+@pytest.mark.parametrize("rho_e", [0.1, 0.25, 0.5, 0.8])
+def test_late_win_threshold_matches_general_form(rho_e):
+    t_pf, kv = 0.5, 1e9
+    bw_e = rho_e * kv / t_pf
+    edge = late_win_bw_ratio(rho_e) * bw_e
+    assert late_beats_early(t_pf, kv, bw_e, edge * 1.01)
+    assert not late_beats_early(t_pf, kv, bw_e, edge * 0.99)
+
+
+@pytest.mark.parametrize("rho_e", [0.25, 0.5, 0.8])
+def test_simulator_agrees_with_late_win_threshold(rho_e):
+    """Run early on a path with rho_e and late on a path just above and just
+    below the threshold bandwidth; the simulator must order them as predicted."""
+    prompt = 4096
+    probe = Simulation(one_request_cfg("early", 400, prompt), requests=[Request(0, 0.0, prompt, 4)])
+    rate = probe.perf.kv_bytes(prompt) / probe.perf.prefill_time(prompt)  # bytes/s
+    nic_e = rho_e * rate * 8 / 1e9
+    nic_edge = late_win_bw_ratio(rho_e) * nic_e
+
+    def second(policy, nic):
+        sim = Simulation(one_request_cfg(policy, nic, prompt), requests=[Request(0, 0.0, prompt, 4)]).run()
+        r = sim.requests[0]
+        return r.second_token - r.arrival
+
+    early = second("early", nic_e)
+    assert second("late", nic_edge * 1.02) < early
+    assert second("late", nic_edge * 0.98) > early
