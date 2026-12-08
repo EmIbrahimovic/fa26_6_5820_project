@@ -8,6 +8,13 @@ Between snapshots the router does remember its *own* decisions (it made
 them): bindings since the last snapshot are added on top of the snapshot so
 it does not send every request in a window to the same decode instance.
 
+It also knows the streaming transfers it has committed to that have not
+started yet (early binding binds on arrival; the bytes move only once the
+prompt leaves the prefill queue, often seconds later). Every view counts
+those at their expected rate on their path (``count_pending``, default on).
+Without this, a fresh view shows those paths as idle and early binding piles
+requests onto them; that made early look up to ~11% slower than it is.
+
 Bandwidth estimate for a candidate path, per link: a new flow gets at least
 its max-min fair share ``cap / (n + 1)`` and at most the idle capacity
 ``cap - used``; we take the larger. The router does not know which spine
@@ -41,6 +48,9 @@ class View:
         self.dec_ctx = [d.batch_ctx for d in decs]
         self.local_flows = [0] * len(links)
         self.local_used = [0.0] * len(links)
+        for idx, rate in sim.router.pending_load():
+            self.nflows[idx] += 1
+            self.used[idx] += rate
         self.local_mem = [0] * len(decs)
         self.local_batch = [0] * len(decs)
 
@@ -55,6 +65,25 @@ class Router:
         cap = cfg["network"].get("kv_flow_max_gbps")
         self.flow_cap = float(cap) * 1e9 / 8 if cap else INF
         self.snap: View | None = None
+        self.count_pending = bool(r.get("count_pending", True))
+        self.pending: dict[int, list[tuple[int, float]]] = {}  # req id -> [(link idx, rate)]
+
+    # --- committed transfers that have not started -------------------------
+    def add_pending(self, req: "Request", rate: float) -> None:
+        """A streaming transfer is bound but has not started (its prompt is
+        still queued for prefill): count its expected rate on its path."""
+        if not self.count_pending:
+            return
+        links = self._est_links(req.prefill_inst, req.decode_inst)
+        core = self.sim.topo.n_spines if len(links) > 2 else 1
+        self.pending[req.id] = [(l.idx, rate / core if i >= 2 else rate) for i, l in enumerate(links)]
+
+    def drop_pending(self, req: "Request") -> None:
+        self.pending.pop(req.id, None)
+
+    def pending_load(self):
+        for entries in self.pending.values():
+            yield from entries
 
     def start(self) -> None:
         if self.staleness > 0:

@@ -166,6 +166,8 @@ class Simulation:
         else:
             rate = req.est_bw
         self.router.note_bind(view, req, dec, min(rate, req.est_bw))
+        if mode in STREAMING_MODES:
+            self.router.add_pending(req, min(rate, req.est_bw))
         if dec.request_memory(req):
             self.on_memory_reserved(req)
 
@@ -190,6 +192,7 @@ class Simulation:
         )
         req.flow = flow
         req.transfer_start = now
+        self.router.drop_pending(req)
         if req.path_kind == "cross":
             self.kv_core_bytes += req.kv_bytes
         self.net.add_flow(flow)
