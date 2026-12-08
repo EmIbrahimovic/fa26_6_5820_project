@@ -18,7 +18,7 @@ not enough on its own: at rho_e = 0.5 late needs twice early's bandwidth; at
 rho_e = 0.25, a third more. Binding at prefill start (``jit``) follows the
 early formula, with the bandwidth of a path chosen at prefill start.
 
-Usage: python -m analysis.math_model   (writes results/math_model.png)
+Usage: python -m analysis.math_model   (writes reports/figures/math_model.png)
 """
 from __future__ import annotations
 
@@ -75,8 +75,8 @@ def main() -> None:
 
     cfg = load_config()
     perf = PerfModel(cfg, ROOT)
-    out = ROOT / "results"
-    out.mkdir(exist_ok=True)
+    out = ROOT / "reports" / "figures"
+    out.mkdir(parents=True, exist_ok=True)
 
     prompts = [1024, 4096, 16384, 65536]
     gbps = [2 ** k for k in range(0, 10)]  # 1 .. 512 Gb/s

@@ -49,7 +49,7 @@ override any of them with `--set dotted.key=value` or in a sweep's `grid`.
 | [sim/policies/](sim/policies/) | 3.10 | `early`, `late`, `threshold` behind one interface |
 | [sim/metrics.py](sim/metrics.py) | 3.11 | Per-request CSV, run summaries |
 | [sim/system.py](sim/system.py) | 3 | Wires it all together; request lifecycle |
-| [analysis/math_model.py](analysis/math_model.py) | 4 | Closed-form model |
+| [analysis/math_model.py](analysis/math_model.py) | 4 | Closed-form model, late-vs-early crossover; plot in [reports/figures/math_model.png](reports/figures/math_model.png) |
 | [tests/](tests/) | 5.1, 5.2 | Network unit tests, simulator vs. closed form |
 
 ## Decisions taken on the plan's open questions (§9)
