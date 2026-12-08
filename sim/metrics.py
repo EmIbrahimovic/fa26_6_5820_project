@@ -82,6 +82,12 @@ def summarize(sim: "Simulation") -> dict:
     out["rho_est_p10"] = percentile(rhos, 10)
     out["prefill_chunks_mean"] = sum(r.n_chunks for r in done) / max(len(done), 1)
     out["frac_early"] = sum(r.bind_mode in ("early", "jit") for r in done) / max(len(done), 1)
+    # Diagnostics for the early-vs-late gap:
+    # decision age = how old the binding decision is when KV starts to move;
+    # memory held before first token = decode KV memory reserved while the
+    # request is still queued for or running prefill (early binding's cost).
+    out.update(_stats("decision_age", [r.transfer_start - r.bind_time for r in done]))
+    out.update(_stats("mem_hold_pre", [max(r.prefill_end - r.mem_reserved, 0.0) for r in done]))
     for k in ("server", "rack", "cross"):
         out[f"frac_{k}"] = sum(r.path_kind == k for r in done) / max(len(done), 1)
     # Achieved (actual) rho: KV bytes / transfer duration vs. production rate.
