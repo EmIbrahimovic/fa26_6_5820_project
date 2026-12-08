@@ -32,6 +32,7 @@ from .workload import Request, load_requests
 
 # Binding modes whose transfer streams KV during prefill.
 STREAMING_MODES = ("early", "jit")
+PENDING = object()  # placeholder flow while a transfer's setup delay runs
 
 
 def assign_roles(topo: Topology, pd_ratio, placement: str) -> list[str]:
@@ -84,8 +85,16 @@ class Simulation:
         self.decode_by_inst = {d.inst: d for d in self.decode}
         self.prefill_by_inst = {p.inst: p for p in self.prefill}
 
-        cap = cfg["network"].get("kv_flow_max_gbps")
+        net = cfg["network"]
+        cap = net.get("kv_flow_max_gbps")
         self.kv_flow_cap = float(cap) * 1e9 / 8 if cap else INF
+        # Streaming goodput: per-layer writes cost something, so a streaming
+        # transfer gets at most this fraction of its instance link.
+        self.stream_eff = float(net.get("stream_efficiency", 1.0))
+        # Setup/handshake before a transfer that starts after prefill ended
+        # (late binding's pull). Streaming transfers set up while the prompt
+        # waits in the prefill queue, so theirs is hidden.
+        self.post_prefill_setup = float(net.get("post_prefill_setup_s", 0.0))
         self.kv_core_bytes = 0.0
 
         self.router = Router(self, cfg)
@@ -162,13 +171,21 @@ class Simulation:
 
     def _start_transfer(self, req: Request) -> None:
         now = self.engine.now
-        links = self.topo.path(req.prefill_inst, req.decode_inst, key=req.id)
         # Early (or prefill-start) binding streams KV while prefill still
         # produces it; otherwise (late binding, or memory granted only after
         # prefill) send it in one go.
         streaming = req.bind_mode in STREAMING_MODES and not req.production.complete_by(now)
+        if not streaming and self.post_prefill_setup > 0 and not req.setup_done:
+            req.setup_done = True
+            req.flow = PENDING  # keeps other callbacks from starting it twice
+            self.engine.after(self.post_prefill_setup, self._start_after_setup, req)
+            return
+        links = self.topo.path(req.prefill_inst, req.decode_inst, key=req.id)
+        cap = self.kv_flow_cap
+        if streaming and self.stream_eff < 1.0:
+            cap = min(cap, self.stream_eff * self.topo.up[req.prefill_inst].capacity)
         flow = Flow(
-            links, req.kv_bytes, kind="kv", cap=self.kv_flow_cap, on_done=self._transfer_done, meta=req,
+            links, req.kv_bytes, kind="kv", cap=cap, on_done=self._transfer_done, meta=req,
             prod=req.production if streaming else None,
         )
         req.flow = flow
@@ -176,6 +193,10 @@ class Simulation:
         if req.path_kind == "cross":
             self.kv_core_bytes += req.kv_bytes
         self.net.add_flow(flow)
+
+    def _start_after_setup(self, req: Request) -> None:
+        req.flow = None
+        self._start_transfer(req)
 
     def _transfer_done(self, flow: Flow) -> None:
         req: Request = flow.meta

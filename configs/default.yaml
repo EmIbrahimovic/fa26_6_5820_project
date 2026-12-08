@@ -23,6 +23,10 @@ network:
   oversubscription: 1.0      # leaf down:up capacity ratio (1, 2, 4, 8 ...)
   nvlink_GBps: 900           # intra-server transfers
   kv_flow_max_gbps: null     # optional per-transfer cap (e.g. transfer-engine limit)
+  stream_efficiency: 1.0     # streaming (layer-wise) transfers get at most this fraction of the
+                             # instance link: per-layer write overhead (1.0 = free streaming)
+  post_prefill_setup_s: 0.0  # handshake before a transfer that starts after prefill (late
+                             # binding's pull); streaming transfers set up while queued
 
 background:
   load: 0.0                  # mean offered load as a fraction of leaf uplink capacity

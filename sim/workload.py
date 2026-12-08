@@ -58,6 +58,7 @@ class Request:
     prefilled: int = field(default=0, repr=False)
     production: object = field(default=None, repr=False)  # network.Production
     reserved: bool = field(default=False, repr=False)
+    setup_done: bool = field(default=False, repr=False)
     flow: object = field(default=None, repr=False)
 
     @property
