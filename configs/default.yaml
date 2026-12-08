@@ -71,6 +71,7 @@ workload:
   target_rps: null           # or set an absolute arrival rate
   # synthetic only:
   rate: 5.0
+  arrival_cv: 1.0            # gap coefficient of variation: 1 = Poisson, >1 = bursty (gamma gaps)
   prompt_tokens: 4096
   prompt_sigma: 0.0
   output_tokens: 128

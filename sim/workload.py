@@ -95,10 +95,14 @@ def _load_azure(path: Path) -> list[tuple[float, int, int]]:
 def _synthetic(w: dict, rng: random.Random) -> list[tuple[float, int, int]]:
     n = int(w.get("max_requests") or 1000)
     rate = float(w["rate"])
+    # Gap CV 1 = Poisson. Larger = burstier: gamma-distributed gaps with the
+    # same mean rate (shape 1/cv^2), i.e. clumps of arrivals and long lulls.
+    cv = float(w.get("arrival_cv") or 1.0)
+    shape = 1.0 / (cv * cv)
     t = 0.0
     rows = []
     for _ in range(n):
-        t += rng.expovariate(rate)
+        t += rng.expovariate(rate) if cv == 1.0 else rng.gammavariate(shape, 1.0 / (rate * shape))
         if w.get("prompt_sigma", 0):
             mu = math.log(w["prompt_tokens"]) - w["prompt_sigma"] ** 2 / 2
             p = int(rng.lognormvariate(mu, w["prompt_sigma"]))
