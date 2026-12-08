@@ -1,0 +1,19 @@
+# Early binding reserves decode KV memory on arrival and holds it through
+# prefill queueing. Mooncake has long prompts and outputs; shrink decode
+# memory and raise load to see whether that hold costs early binding.
+# Note: with 20 GB, requests whose prompt + output exceed ~61k tokens are
+# dropped at load time (the same requests for every policy).
+name: memory_pressure
+title: "Decode memory pressure"
+question: "Does early binding's memory reservation during prefill queueing hurt it when decode memory is scarce?"
+base:
+  network: {nics_per_server: 1, oversubscription: 4}
+  background: {load: 0.3}
+  cluster: {placement: by_server}
+  workload: {max_requests: 1000}
+grid:
+  instances.decode_kv_capacity_gb: [150, 20]
+  workload.rate_scale: [1, 2]
+  workload.skip: [0, 5000, 10000, 15000]
+  seed: [1]
+  router.policy: [early, late, threshold, jit]

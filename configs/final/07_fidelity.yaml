@@ -1,0 +1,19 @@
+# Modelling choices that could bias the comparison, one at a time, in the
+# closest cell (Azure code, 40 req/s, 4:1).
+name: fidelity
+title: "Sensitivity to modelling choices"
+question: "Do the conclusions survive costlier streaming, a pull handshake for late binding, more NICs per transfer, and a full 8-NIC fabric?"
+base:
+  network: {nics_per_server: 1, oversubscription: 4}
+  background: {load: 0.3}
+  workload: {kind: trace, path: data/traces/azure_code_2023.csv, max_requests: 2000, target_rps: 40}
+grid:
+  workload.skip: [0, 2000, 4000, 6000]
+  seed: [1]
+  router.policy: [early, late, threshold, jit]
+variants:
+  - {label: baseline, set: {}}
+  - {label: "streaming at 50% of NIC", set: {network.stream_efficiency: 0.5}}
+  - {label: "late pull handshake 10 ms", set: {network.post_prefill_setup_s: 0.01}}
+  - {label: "4 NICs per transfer", set: {network.kv_nics_per_instance: 4}}
+  - {label: "fabric sized for 8 NICs/server", set: {network.nics_per_server: 8}}

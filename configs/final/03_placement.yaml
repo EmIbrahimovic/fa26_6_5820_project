@@ -1,0 +1,16 @@
+# by_server sends every KV transfer through the same rack uplinks, so late
+# binding's fresher choice has nothing to route around. rack_mixed puts
+# prefill and decode in every rack, so same-rack targets skip the core.
+name: placement
+title: "Placement: give late binding a real choice"
+question: "Does late binding gain once same-rack decode targets exist (rack_mixed placement)?"
+base:
+  network: {nics_per_server: 1}
+  background: {load: 0.3}
+  workload: {kind: trace, path: data/traces/azure_code_2023.csv, max_requests: 2000, target_rps: 70}
+grid:
+  network.oversubscription: [4, 8]
+  cluster.placement: [by_server, rack_mixed]
+  workload.skip: [0, 2000, 4000, 6000]
+  seed: [1]
+  router.policy: [early, late, threshold, jit]

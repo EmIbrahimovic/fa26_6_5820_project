@@ -1,0 +1,14 @@
+# Azure-code-like requests (median prompt 1.5k, 16 output tokens) with the
+# arrival burstiness controlled directly: gap CV 1 = Poisson, 12 ~ the Azure
+# code trace. Separates burstiness from the trace's other properties.
+name: arrival_burstiness
+title: "Arrival burstiness, isolated"
+question: "Is arrival burstiness on its own enough to make late binding win?"
+base:
+  network: {nics_per_server: 1, oversubscription: 8}
+  background: {load: 0.3}
+  workload: {kind: synthetic, max_requests: 2000, rate: 40, prompt_tokens: 1500, prompt_sigma: 1.0, output_tokens: 16}
+grid:
+  workload.arrival_cv: [1, 4, 12]
+  seed: [1, 2, 3, 4]
+  router.policy: [early, late, threshold, jit]

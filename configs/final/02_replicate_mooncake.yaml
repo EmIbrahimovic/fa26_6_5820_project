@@ -1,0 +1,14 @@
+# Replicates of the congested end of sweep_oversub_bg, where early won by 20-32%.
+name: replicate_mooncake
+title: "Replication: Mooncake trace"
+question: "Do early binding's wins on the Mooncake trace hold across trace windows, and does prefill-start binding keep them?"
+base:
+  network: {nics_per_server: 1}
+  cluster: {placement: by_server}
+  workload: {max_requests: 1000}
+grid:
+  network.oversubscription: [4, 8]
+  background.load: [0.3, 0.6]
+  workload.skip: [0, 5000, 10000, 15000]
+  seed: [1]
+  router.policy: [early, late, threshold, jit]

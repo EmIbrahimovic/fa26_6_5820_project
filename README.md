@@ -22,8 +22,16 @@ data/download.sh                       # traces + SplitwiseSim profiling table
 .venv/bin/python -m experiments.sweep configs/sweep_oversub_bg.yaml
 .venv/bin/python -m analysis.plot_sweep results/oversub_bg/summary.csv \
     --x network.oversubscription --y background.load
-.venv/bin/python -m analysis.math_model                      # plan §4 curves
+.venv/bin/python -m analysis.math_model                      # plan §4 curves + crossover
+.venv/bin/python -m experiments.batch configs/final/*.yaml   # all follow-up experiments at once
 ```
+
+`experiments.batch` runs several experiment files on one shared pool: half the
+cores by default, at the lowest CPU priority. Identical configurations run
+once, and finished runs are cached in `results/final/cache.jsonl`, so an
+interrupted batch resumes where it stopped. Each experiment in
+[configs/final/](configs/final/) states the question it answers. Replicates are
+seeds plus disjoint trace windows (`workload.skip`).
 
 `experiments.run` writes `results/<name>/requests.csv` (one row per request:
 arrival, prefill start/end, transfer start/end, first/second token, instances,

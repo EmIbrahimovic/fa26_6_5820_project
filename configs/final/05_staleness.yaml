@@ -1,0 +1,14 @@
+# How old the router's view of links and decode load is. Staleness erodes
+# exactly what late binding is supposed to gain.
+name: staleness
+title: "Router staleness"
+question: "How fast does late binding's advantage disappear as the router's view gets older?"
+base:
+  network: {nics_per_server: 1, oversubscription: 8}
+  background: {load: 0.3}
+  workload: {kind: trace, path: data/traces/azure_code_2023.csv, max_requests: 2000, target_rps: 70}
+grid:
+  router.staleness_s: [0.0, 0.01, 0.1, 1.0]
+  workload.skip: [0, 2000, 4000, 6000]
+  seed: [1]
+  router.policy: [early, late, threshold, jit]

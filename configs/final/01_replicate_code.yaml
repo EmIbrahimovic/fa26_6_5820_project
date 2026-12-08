@@ -1,0 +1,15 @@
+# Replicates of the cells where late binding beat early in a single run
+# (sweep_prefill_heavy_code, sweep_chunk_code), plus prefill-start binding.
+name: replicate_code
+title: "Replication: Azure code trace"
+question: "Are late binding's wins on the bursty Azure code trace real, or run-to-run noise? Where does binding at prefill start land?"
+base:
+  network: {nics_per_server: 1}
+  background: {load: 0.3}
+  workload: {kind: trace, path: data/traces/azure_code_2023.csv, max_requests: 2000}
+grid:
+  workload.target_rps: [40, 70]
+  network.oversubscription: [4, 8]
+  workload.skip: [0, 2000, 4000, 6000]
+  seed: [1, 2]
+  router.policy: [early, late, threshold, jit]

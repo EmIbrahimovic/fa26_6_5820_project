@@ -1,0 +1,17 @@
+# All earlier runs used steady background traffic. Bursty background makes
+# link state change between arrival and the end of prefill, which is what
+# fresher information is worth. Same mean load (20%) in every row; with duty
+# 0.25 each source sends at 4x the rate a quarter of the time.
+name: bursty_background
+title: "Bursty background traffic"
+question: "Does late binding gain when background traffic changes on the timescale of prefill queueing?"
+base:
+  network: {nics_per_server: 1, oversubscription: 8}
+  background: {load: 0.2}
+  workload: {kind: trace, path: data/traces/azure_code_2023.csv, max_requests: 2000, target_rps: 40}
+grid:
+  background.duty_cycle: [1.0, 0.25]
+  background.period_s: [0.05, 1.0]
+  workload.skip: [0, 2000, 4000, 6000]
+  seed: [1]
+  router.policy: [early, late, threshold, jit]
