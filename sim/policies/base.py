@@ -42,6 +42,11 @@ class Policy:
     def on_arrival(self, req: "Request", view: "View") -> Optional["DecodeInstance"]:
         return None
 
+    def on_prefill_start(self, req: "Request", view: "View") -> Optional["DecodeInstance"]:
+        """Called when an unbound request's prefill starts (its first chunk in
+        chunked mode). Return a decode instance to bind now, or None."""
+        return None
+
     def on_prefill_done(self, req: "Request", view: "View") -> "DecodeInstance":
         dec, bw = self.router.best_decode(view, req, overlap=0.0)
         self._record(req, bw, req.prefill_time)

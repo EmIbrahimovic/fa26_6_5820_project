@@ -50,7 +50,7 @@ instances:
   decode_max_batch: 256
 
 router:
-  policy: late               # early | late | threshold
+  policy: late               # early | late | threshold | jit (bind at prefill start)
   threshold: 1.0             # threshold policy: bind early iff estimated rho >= this
   staleness_s: 0.01          # router snapshot refresh interval (0 = live view)
   decode_select: network     # network: transfer + decode cost; load: least-loaded only

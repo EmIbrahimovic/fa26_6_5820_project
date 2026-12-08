@@ -30,6 +30,10 @@ from .topology import Topology
 from .workload import Request, load_requests
 
 
+# Binding modes whose transfer streams KV during prefill.
+STREAMING_MODES = ("early", "jit")
+
+
 def assign_roles(topo: Topology, pd_ratio, placement: str) -> list[str]:
     p, d = pd_ratio
     n = topo.n_instances
@@ -116,6 +120,12 @@ class Simulation:
 
     # --- callbacks from instances -----------------------------------------
     def on_prefill_start(self, req: Request) -> None:
+        if req.decode_inst < 0:
+            view = self.router.view()
+            dec = self.policy.on_prefill_start(req, view)
+            if dec is not None:
+                self._bind(req, dec, "jit", view)  # starts the transfer once memory is granted
+                return
         if req.reserved and req.flow is None:
             self._start_transfer(req)
 
@@ -142,7 +152,7 @@ class Simulation:
         req.bind_mode = mode
         req.bind_time = self.engine.now
         req.path_kind = self.topo.path_kind(req.prefill_inst, dec.inst)
-        if mode == "early":
+        if mode in STREAMING_MODES:
             rate = req.kv_bytes / req.est_span  # expected KV production rate
         else:
             rate = req.est_bw
@@ -153,9 +163,10 @@ class Simulation:
     def _start_transfer(self, req: Request) -> None:
         now = self.engine.now
         links = self.topo.path(req.prefill_inst, req.decode_inst, key=req.id)
-        # Early binding streams KV while prefill still produces it; otherwise
-        # (late binding, or memory granted only after prefill) send it in one go.
-        streaming = req.bind_mode == "early" and not req.production.complete_by(now)
+        # Early (or prefill-start) binding streams KV while prefill still
+        # produces it; otherwise (late binding, or memory granted only after
+        # prefill) send it in one go.
+        streaming = req.bind_mode in STREAMING_MODES and not req.production.complete_by(now)
         flow = Flow(
             links, req.kv_bytes, kind="kv", cap=self.kv_flow_cap, on_done=self._transfer_done, meta=req,
             prod=req.production if streaming else None,

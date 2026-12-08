@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from .base import Policy
 from .early import EarlyBinding
+from .jit import PrefillStartBinding
 from .late import LateBinding
 from .threshold import ThresholdBinding
 
@@ -19,6 +20,7 @@ POLICIES = {
     "early": EarlyBinding,
     "late": LateBinding,
     "threshold": ThresholdBinding,
+    "jit": PrefillStartBinding,
 }
 
 
