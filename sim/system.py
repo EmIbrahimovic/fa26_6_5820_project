@@ -4,8 +4,9 @@ decode -> metrics (plan §3, diagram in the paper).
 Request lifecycle
   1. arrival: policy picks a prefill instance; it may also bind a decode
      instance now (early). The request joins the prefill queue.
-  2. bind (early on arrival, late after prefill): the decode instance must
-     grant KV memory before any bytes move.
+  2. bind (early on arrival, jit at prefill start, deadline during prefill,
+     late after prefill): the decode instance must grant KV memory before
+     any bytes move.
   3. transfer starts once memory is granted *and* prefill has started.
      Early + prefill still running -> streaming flow (bytes appear as layers
      finish). Otherwise -> ordinary flow of the remaining KV.
@@ -31,7 +32,7 @@ from .workload import Request, load_requests
 
 
 # Binding modes whose transfer streams KV during prefill.
-STREAMING_MODES = ("early", "jit")
+STREAMING_MODES = ("early", "jit", "deadline")
 PENDING = object()  # placeholder flow while a transfer's setup delay runs
 
 
@@ -133,10 +134,21 @@ class Simulation:
             view = self.router.view()
             dec = self.policy.on_prefill_start(req, view)
             if dec is not None:
-                self._bind(req, dec, "jit", view)  # starts the transfer once memory is granted
+                # Starts the transfer once memory is granted.
+                self._bind(req, dec, self.policy.stream_mode, view)
                 return
         if req.reserved and req.flow is None:
             self._start_transfer(req)
+
+    def deferred_bind(self, req: Request) -> None:
+        """A policy's timer fired during prefill (deadline binding). Prefill
+        may already have finished and bound the request late; then do nothing."""
+        if req.decode_inst >= 0:
+            return
+        view = self.router.view()
+        dec, span = self.policy.on_deadline(req, view)
+        if dec is not None:  # None: the policy defers to prefill end (late)
+            self._bind(req, dec, self.policy.stream_mode, view, span)
 
     def on_production(self, req: Request) -> None:
         """A prefill step produced another piece of this request's KV."""
@@ -156,13 +168,16 @@ class Simulation:
             self._start_transfer(req)
 
     # --- binding and transfer ---------------------------------------------
-    def _bind(self, req: Request, dec: DecodeInstance, mode: str, view) -> None:
+    def _bind(self, req: Request, dec: DecodeInstance, mode: str, view, span: float | None = None) -> None:
+        """``span``: prefill time left for a streaming transfer to overlap
+        (default: the whole prefill, ``req.est_span``)."""
         req.decode_inst = dec.inst
         req.bind_mode = mode
         req.bind_time = self.engine.now
         req.path_kind = self.topo.path_kind(req.prefill_inst, dec.inst)
         if mode in STREAMING_MODES:
-            rate = req.kv_bytes / req.est_span  # expected KV production rate
+            # Expected rate: the KV must be sent within the overlap left.
+            rate = req.kv_bytes / max(span if span is not None else req.est_span, 1e-9)
         else:
             rate = req.est_bw
         self.router.note_bind(view, req, dec, min(rate, req.est_bw))

@@ -11,6 +11,8 @@ if TYPE_CHECKING:
 
 class Policy:
     name = "base"
+    # bind_mode recorded for bindings made once prefill has started.
+    stream_mode = "jit"
 
     def __init__(self, sim: "Simulation", cfg: dict):
         self.sim = sim

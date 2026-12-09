@@ -55,7 +55,11 @@ instances:
 
 router:
   policy: late               # early | late | threshold | jit (bind at prefill start)
+                             # | deadline (bind at prefill end - margin x est. transfer time)
+                             # | deadline_mem (deadline, but only into free decode memory; else late)
   threshold: 1.0             # threshold policy: bind early iff estimated rho >= this
+  deadline_margin: 1.5       # deadline policy: start streaming this many est. transfer times
+                             # before prefill ends (>= 1; larger = earlier, safer)
   staleness_s: 0.01          # router snapshot refresh interval (0 = live view)
   count_pending: true        # count committed-but-not-started streaming transfers in the
                              # router's view (false = behaviour of reports before Dec 2026)

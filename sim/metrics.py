@@ -81,7 +81,8 @@ def summarize(sim: "Simulation") -> dict:
     out["rho_est_median"] = percentile(rhos, 50)
     out["rho_est_p10"] = percentile(rhos, 10)
     out["prefill_chunks_mean"] = sum(r.n_chunks for r in done) / max(len(done), 1)
-    out["frac_early"] = sum(r.bind_mode in ("early", "jit") for r in done) / max(len(done), 1)
+    # Bound before prefill end (streaming modes).
+    out["frac_early"] = sum(r.bind_mode in ("early", "jit", "deadline") for r in done) / max(len(done), 1)
     # Diagnostics for the early-vs-late gap:
     # decision age = how old the binding decision is when KV starts to move;
     # memory held before first token = decode KV memory reserved while the

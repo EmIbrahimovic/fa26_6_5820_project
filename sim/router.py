@@ -148,14 +148,20 @@ class Router:
             bw = min(est(view, topo.up[a]), est(view, topo.down[b]), core)
         return min(bw, self.flow_cap)
 
+    @staticmethod
+    def mem_free(view: View, dec: "DecodeInstance") -> int:
+        """KV tokens the view says this instance could still grant (after
+        current reservations, its waiting queue and our own recent bindings)."""
+        i = dec.idx
+        return dec.capacity - view.dec_reserved[i] - view.dec_waiting[i] - view.local_mem[i]
+
     def decode_cost(self, view: View, dec: "DecodeInstance", req: "Request") -> float:
         i = dec.idx
         perf = self.sim.perf
         batch = view.dec_batch[i] + view.local_batch[i] + 1
         ctx = view.dec_ctx[i] + req.prompt_tokens
         cost = perf.decode_iter_time(batch, ctx)
-        free = dec.capacity - view.dec_reserved[i] - view.dec_waiting[i] - view.local_mem[i]
-        if free < req.mem_tokens:
+        if self.mem_free(view, dec) < req.mem_tokens:
             cost += self.mem_penalty
         return cost
 

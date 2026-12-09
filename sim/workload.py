@@ -35,7 +35,7 @@ class Request:
     # Filled in by the simulation.
     prefill_inst: int = -1
     decode_inst: int = -1
-    bind_mode: str = ""          # "early" or "late"
+    bind_mode: str = ""          # "early", "jit", "deadline" or "late"
     bind_time: float = math.nan
     path_kind: str = ""          # "server", "rack", "cross"
     rho_est: float = math.nan    # router's estimate of rho at bind time
