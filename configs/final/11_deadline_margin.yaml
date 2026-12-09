@@ -1,0 +1,21 @@
+# How sensitive is deadline binding to its safety margin? 1.0 starts the
+# stream exactly one estimated transfer time before prefill ends (no slack
+# if the path slows down); 3.0 starts it three transfer times before (more
+# decode memory held). Same setup as lean_decode at 50 GB, where both a
+# congested path (estimates go stale) and memory pressure are present.
+name: deadline_margin
+title: "Deadline binding: safety margin"
+question: "Does deadline binding depend on its safety margin?"
+base:
+  cluster: {placement: by_server, pd_ratio: [3, 1]}
+  instances: {decode_kv_capacity_gb: 50}
+  workload: {max_requests: 1000, rate_scale: 2, max_prompt: 64000}
+grid:
+  router.deadline_margin: [1.0, 1.5, 3.0]
+  workload.skip: [0, 5000, 10000, 15000]
+  seed: [1]
+  router.policy: [deadline]
+reference: {router.deadline_margin: 1.5}
+variants:
+  - {label: fast network, set: {network.nics_per_server: 8, network.oversubscription: 1, background.load: 0.0}}
+  - {label: congested network, set: {network.nics_per_server: 1, network.oversubscription: 4, background.load: 0.3}}

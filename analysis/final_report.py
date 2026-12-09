@@ -3,13 +3,19 @@
   python -m analysis.final_report [--results results/final] [--out reports/final_experiments.html]
 
 For every experiment with a results/final/<name>/summary.csv it compares the
-four binding policies cell by cell, paired within each replicate (same
-requests, same background traffic), and puts 95% confidence intervals on the
-relative differences:
+binding policies the experiment ran, cell by cell, paired within each
+replicate (same requests, same background traffic), and puts 95% confidence
+intervals on the relative differences:
 
-* late vs early, prefill-start (jit) vs early, threshold vs early;
-* jit vs the better of early and late *in that replicate* (does binding at
-  prefill start beat both?).
+* late, prefill-start (jit), threshold and deadline vs early;
+* deadline vs late; jit and deadline vs the better of early and late *in that
+  replicate* (does the policy beat both?);
+* with ``reference: {key: value}`` in the experiment file, every cell vs the
+  cell with that value (e.g. deadline margin 1.0 and 3.0 vs 1.5).
+
+Experiments that sweep decode memory (``instances.decode_kv_capacity_gb``)
+also get a latency-vs-memory chart and the smallest swept memory at which
+each policy stays within 10% of the best latency at the largest memory.
 
 Replicates: disjoint trace windows (``workload.skip``) when the experiment has
 them, averaged over seeds within a window, t interval over windows; otherwise
@@ -33,8 +39,29 @@ import yaml
 from analysis.make_report import CSS, JS, value_label
 from sim.config import ROOT
 
-POLICIES = ("early", "late", "threshold", "jit")
-POLICY_NAMES = {"early": "early", "late": "late", "threshold": "threshold", "jit": "prefill-start"}
+POLICY_NAMES = {"early": "early", "late": "late", "threshold": "threshold", "jit": "prefill-start",
+                "deadline": "deadline"}
+# (key, policy, reference, metric); reference "best" = the better of early and
+# late in the same replicate.
+COMPS = [
+    ("late_vs_early", "late", "early", "second_mean"),
+    ("jit_vs_early", "jit", "early", "second_mean"),
+    ("thr_vs_early", "threshold", "early", "second_mean"),
+    ("jit_vs_late", "jit", "late", "second_mean"),
+    ("jit_vs_best", "jit", "best", "second_mean"),
+    ("dl_vs_early", "deadline", "early", "second_mean"),
+    ("dl_vs_late", "deadline", "late", "second_mean"),
+    ("dl_vs_best", "deadline", "best", "second_mean"),
+    ("late_vs_early_p99", "late", "early", "second_p99"),
+    ("jit_vs_early_p99", "jit", "early", "second_p99"),
+    ("dl_vs_early_p99", "deadline", "early", "second_p99"),
+]
+NAN3 = (math.nan, math.nan, math.nan)
+METRICS = ("second_mean", "second_p99", "ttft_mean", "decision_age_mean", "mem_hold_pre_mean",
+           "rho_est_median", "frac_cross", "bg_carried_load", "n_requests", "mem_wait_mean",
+           "prefill_queue_mean", "exposed_mean", "decode_util")
+CAP_KEY = "instances.decode_kv_capacity_gb"
+CAP_TOL = 0.10  # "memory needed": within 10% of the best latency at the largest memory
 REP_KEYS = ("seed", "workload.skip")
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262,
        10: 2.228, 11: 2.201, 12: 2.179, 15: 2.131, 20: 2.086, 30: 2.042}
@@ -52,6 +79,7 @@ LABELS = {
     "router.staleness_s": "Staleness (s)",
     "instances.decode_kv_capacity_gb": "Decode KV (GB)",
     "instances.prefill_chunk_tokens": "Chunk budget",
+    "router.deadline_margin": "Deadline margin",
 }
 # Extra per-experiment columns: (summary metric, header, policy, format)
 EXTRA = {
@@ -62,6 +90,18 @@ EXTRA = {
                         ("mem_wait_mean", "Memory wait, early (s)", "early", "s"),
                         ("mem_wait_mean", "Memory wait, late (s)", "late", "s")],
     "arrival_burstiness": [("prefill_queue_mean", "Prefill queue, mean (s)", "early", "s")],
+    "long_context": [("n_requests", "Requests kept", "early", "int"),
+                     ("mem_wait_mean", "Memory wait, early (s)", "early", "s"),
+                     ("mem_wait_mean", "Memory wait, deadline (s)", "deadline", "s"),
+                     ("exposed_mean", "Exposed transfer, late (s)", "late", "s"),
+                     ("exposed_mean", "Exposed transfer, deadline (s)", "deadline", "s")],
+    "lean_decode": [("mem_wait_mean", "Memory wait, early (s)", "early", "s"),
+                    ("mem_wait_mean", "Memory wait, deadline (s)", "deadline", "s"),
+                    ("exposed_mean", "Exposed transfer, late (s)", "late", "s"),
+                    ("exposed_mean", "Exposed transfer, deadline (s)", "deadline", "s"),
+                    ("decode_util", "Decode utilisation, early", "early", "pct")],
+    "deadline_margin": [("exposed_mean", "Exposed transfer (s)", "deadline", "s"),
+                        ("mem_wait_mean", "Memory wait (s)", "deadline", "s")],
 }
 
 # Written after reading the results: one paragraph per experiment, and the
@@ -105,8 +145,13 @@ def num(v: str):
     return int(f) if f.is_integer() else f
 
 
+def policies(exp: dict) -> list[str]:
+    return list(exp["grid"]["router.policy"])
+
+
 def analyse(exp: dict, rows: list[dict]) -> tuple[list[str], list[dict], str]:
     grid = exp["grid"]
+    pols = policies(exp)
     cell_keys = (["variant"] if exp.get("variants") else []) + \
         [k for k in grid if k not in REP_KEYS and k != "router.policy"]
     windows = "workload.skip" in grid and len(grid["workload.skip"]) > 1
@@ -118,8 +163,10 @@ def analyse(exp: dict, rows: list[dict]) -> tuple[list[str], list[dict], str]:
         runs[(cell, r.get("workload.skip"), r.get("seed"))][r["router.policy"]] = r
     by_cell: dict = defaultdict(list)
     for (cell, win, seed), pol in runs.items():
-        if all(p in pol for p in POLICIES):
+        if all(p in pol for p in pols):
             by_cell[cell].append((win, seed, pol))
+    ref_key, ref_val = next(iter((exp.get("reference") or {None: None}).items()))
+    ref_idx = cell_keys.index(ref_key) if ref_key in cell_keys else None
 
     order = {k: {v: i for i, v in enumerate(([v["label"] for v in exp["variants"]] if k == "variant" else grid[k]))}
              for k in cell_keys}
@@ -127,10 +174,8 @@ def analyse(exp: dict, rows: list[dict]) -> tuple[list[str], list[dict], str]:
     for cell in sorted(by_cell, key=lambda c: tuple(order[k].get(v, 99) for k, v in zip(cell_keys, c))):
         reps = by_cell[cell]
         d: dict = {"cell": dict(zip(cell_keys, cell)), "n_runs": len(reps)}
-        for p in POLICIES:
-            for m in ("second_mean", "second_p99", "ttft_mean", "decision_age_mean", "mem_hold_pre_mean",
-                      "rho_est_median", "frac_cross", "bg_carried_load", "n_requests", "mem_wait_mean",
-                      "prefill_queue_mean"):
+        for p in pols:
+            for m in METRICS:
                 vals = [x[2][p][m] for x in reps if isinstance(x[2][p].get(m), (int, float))]
                 d[f"{p}.{m}"] = statistics.fmean(vals) if vals else math.nan
 
@@ -143,34 +188,44 @@ def analyse(exp: dict, rows: list[dict]) -> tuple[list[str], list[dict], str]:
                 return [statistics.fmean(v) for v in g.values()]
             return [f(pol) for _, _, pol in reps]
 
-        def rel(a, b, metric="second_mean"):
+        def rel(a, b, metric):
+            if b == "best":
+                return lambda pol: pol[a][metric] / min(pol["early"][metric], pol["late"][metric]) - 1
             return lambda pol: pol[a][metric] / pol[b][metric] - 1
 
-        d["late_vs_early"] = mean_ci(units(rel("late", "early")))
-        d["jit_vs_early"] = mean_ci(units(rel("jit", "early")))
-        d["thr_vs_early"] = mean_ci(units(rel("threshold", "early")))
-        d["jit_vs_late"] = mean_ci(units(rel("jit", "late")))
-        d["jit_vs_best"] = mean_ci(units(
-            lambda pol: pol["jit"]["second_mean"] / min(pol["early"]["second_mean"], pol["late"]["second_mean"]) - 1))
-        d["late_vs_early_p99"] = mean_ci(units(rel("late", "early", "second_p99")))
-        d["jit_vs_early_p99"] = mean_ci(units(rel("jit", "early", "second_p99")))
-        d["late_faster"] = sum(pol["late"]["second_mean"] < pol["early"]["second_mean"] for _, _, pol in reps)
+        for key, a, b, metric in COMPS:
+            need = (a, "early", "late") if b == "best" else (a, b)
+            d[key] = mean_ci(units(rel(a, b, metric))) if all(p in pols for p in need) else NAN3
+        d["late_faster"] = (sum(pol["late"]["second_mean"] < pol["early"]["second_mean"] for _, _, pol in reps)
+                            if {"early", "late"} <= set(pols) else None)
         d["n_units"] = len(units(lambda pol: 0.0))
+
+        # vs the reference cell (same cell with ref_key = ref_val), paired by replicate
+        d["vs_ref"] = NAN3
+        if ref_idx is not None and cell[ref_idx] != ref_val:
+            ref_cell = cell[:ref_idx] + (ref_val,) + cell[ref_idx + 1:]
+            ref = {(w, sd): pol for w, sd, pol in by_cell.get(ref_cell, [])}
+            pairs = [(w, sd, pol, ref[(w, sd)]) for w, sd, pol in reps if (w, sd) in ref]
+            if pairs:
+                p0 = pols[0]
+                vals = defaultdict(list)
+                for w, sd, pol, rp in pairs:
+                    vals[w if windows else sd].append(pol[p0]["second_mean"] / rp[p0]["second_mean"] - 1)
+                d["vs_ref"] = mean_ci([statistics.fmean(v) for v in vals.values()])
         cells.append(d)
     return cell_keys, cells, unit_kind
 
 
 def write_csv(path: Path, cell_keys: list[str], cells: list[dict]) -> None:
-    comps = ["late_vs_early", "jit_vs_early", "thr_vs_early", "jit_vs_late", "jit_vs_best",
-             "late_vs_early_p99", "jit_vs_early_p99"]
-    metrics = sorted(k for k in cells[0] if "." in k)
+    comps = [k for k, *_ in COMPS] + ["vs_ref"]
+    metrics = sorted({k for d in cells for k in d if "." in k})
     with open(path, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(cell_keys + ["n_runs", "n_units", "late_faster"] + metrics +
                    [f"{c}_{s}" for c in comps for s in ("mean", "lo", "hi")])
         for d in cells:
             w.writerow([d["cell"][k] for k in cell_keys] + [d["n_runs"], d["n_units"], d["late_faster"]] +
-                       [d[m] for m in metrics] + [x for c in comps for x in d[c]])
+                       [d.get(m, math.nan) for m in metrics] + [x for c in comps for x in d[c]])
 
 
 # --- formatting ---------------------------------------------------------------
@@ -228,20 +283,35 @@ def ci_html(ci, good_when="lower") -> str:
     return f'<td class="{cls}">{body}</td>'
 
 
-def verdict(d) -> str:
-    s = side(d["late_vs_early"])
-    v = {"lower": "late faster", "higher": "early faster", "tie": "no clear winner"}[s]
-    js = side(d["jit_vs_best"])
-    if js == "lower":
-        v += " · prefill-start beats both"
-    elif side(d["jit_vs_early"]) == "lower":
-        v += " · prefill-start beats early"
-    return v
+def verdict(d, pols) -> str:
+    parts = []
+    if {"early", "late"} <= set(pols):
+        s = side(d["late_vs_early"])
+        parts.append({"lower": "late faster", "higher": "early faster", "tie": "no clear winner"}[s])
+    if "deadline" in pols and {"early", "late"} <= set(pols):
+        s = side(d["dl_vs_best"])
+        parts.append({"lower": "deadline beats both", "higher": "deadline behind the better one",
+                      "tie": "deadline ties the better one"}[s])
+    elif "jit" in pols and {"early", "late"} <= set(pols):
+        if side(d["jit_vs_best"]) == "lower":
+            parts.append("prefill-start beats both")
+        elif side(d["jit_vs_early"]) == "lower":
+            parts.append("prefill-start beats early")
+    if not math.isnan(d["vs_ref"][0]):
+        s = side(d["vs_ref"])
+        parts.append({"lower": "faster than reference", "higher": "slower than reference",
+                      "tie": "same as reference"}[s])
+    return " · ".join(parts)
 
 
 # --- chart: paired difference vs early, with 95% CI -----------------------------
-def forest_svg(name: str, cell_keys: list[str], cells: list[dict]) -> str:
-    series = [("late_vs_early", "late", "s2"), ("jit_vs_early", "prefill-start", "s4")]
+def forest_svg(name: str, cell_keys: list[str], cells: list[dict], pols: list[str]) -> str:
+    series = [(k, n, c) for k, n, c, p in [("late_vs_early", "late", "s2", "late"),
+                                           ("jit_vs_early", "prefill-start", "s4", "jit"),
+                                           ("dl_vs_early", "deadline", "s3", "deadline")]
+              if p in pols and "early" in pols]
+    if not series:
+        return ""
     vals = []
     for d in cells:
         for key, _, _ in series:
@@ -253,18 +323,19 @@ def forest_svg(name: str, cell_keys: list[str], cells: list[dict]) -> str:
     step = nice_step((hi_v - lo_v) / 5 or 0.05)
     lo_v = math.floor(lo_v / step) * step
     hi_v = math.ceil(hi_v / step) * step
-    W, label_w, mr, mt, row_h = 760, 230, 20, 30, 34
+    W, label_w, mr, mt = 760, 230, 20, 30
+    row_h = 24 + 10 * len(series)
     pw = W - label_w - mr
     H = mt + row_h * len(cells) + 34
     x = lambda v: label_w + (v - lo_v) / (hi_v - lo_v) * pw
     out = [f'<svg class="forest" viewBox="0 0 {W} {H}" role="img" aria-labelledby="{name}-ft">',
-           f'<title id="{name}-ft">Second-token mean of late and prefill-start binding relative to early, '
+           f'<title id="{name}-ft">Second-token mean of each policy relative to early, '
            f'with 95% confidence intervals, per setting</title>']
-    t = lo_v
-    while t <= hi_v + 1e-9:
+    for i in range(round((hi_v - lo_v) / step) + 1):
+        t = lo_v + i * step
+        t = 0.0 if abs(t) < step / 1000 else t  # no "-0%" from float error
         out.append(f'<line class="grid" x1="{x(t):.1f}" x2="{x(t):.1f}" y1="{mt - 6}" y2="{H - 28}"/>')
         out.append(f'<text class="tick" x="{x(t):.1f}" y="{H - 14}" text-anchor="middle">{t * 100:+.0f}%</text>')
-        t += step
     out.append(f'<line class="zero" x1="{x(0):.1f}" x2="{x(0):.1f}" y1="{mt - 10}" y2="{H - 28}"/>')
     out.append(f'<text class="axis-label" x="{x(0):.1f}" y="{mt - 14}" text-anchor="middle">early</text>')
     out.append(f'<text class="axis-label" x="{label_w}" y="{H - 1}">← faster than early</text>')
@@ -275,7 +346,7 @@ def forest_svg(name: str, cell_keys: list[str], cells: list[dict]) -> str:
         out.append(f'<text class="row-label" x="{label_w - 10}" y="{yc + 4:.1f}" text-anchor="end">{esc(lab)}</text>')
         for j, (key, sname, cls) in enumerate(series):
             m, lo, hi = d[key]
-            y = yc + (j - 0.5) * 10
+            y = yc + (j - (len(series) - 1) / 2) * 10
             if not math.isnan(lo):
                 out.append(f'<line class="ci {cls}" x1="{x(lo):.1f}" x2="{x(hi):.1f}" y1="{y:.1f}" y2="{y:.1f}"/>')
             out.append(f'<circle class="pt {cls}" cx="{x(m):.1f}" cy="{y:.1f}" r="4.5"/>')
@@ -285,8 +356,7 @@ def forest_svg(name: str, cell_keys: list[str], cells: list[dict]) -> str:
             out.append(f'<rect class="hit" x="{min(x0, x(m) - 8):.1f}" y="{y - 6:.1f}" '
                        f'width="{max(x1, x(m) + 8) - min(x0, x(m) - 8):.1f}" height="12" data-tip="{esc(tip)}"/>')
     out.append("</svg>")
-    legend = ('<div class="legend"><span><i class="sw s2"></i>late vs early</span>'
-              '<span><i class="sw s4"></i>prefill-start vs early</span>'
+    legend = ('<div class="legend">' + "".join(f'<span><i class="sw {c}"></i>{n} vs early</span>' for _, n, c in series) +
               '<span class="muted">dot = mean, bar = 95% CI</span></div>')
     return f'<figure class="forest-fig">{legend}{"".join(out)}</figure>'
 
@@ -300,37 +370,187 @@ def nice_step(raw: float) -> float:
 
 
 # --- sections -----------------------------------------------------------------
-def table(name: str, cell_keys: list[str], cells: list[dict]) -> str:
+TABLE_COMPS = [
+    ("late_vs_early", "Late vs early"),
+    ("jit_vs_early", "Prefill-start vs early"),
+    ("jit_vs_best", "Prefill-start vs best of early, late"),
+    ("thr_vs_early", "Threshold vs early"),
+    ("dl_vs_early", "Deadline vs early"),
+    ("dl_vs_late", "Deadline vs late"),
+    ("dl_vs_best", "Deadline vs best of early, late"),
+    ("late_vs_early_p99", "Late vs early, p99"),
+    ("dl_vs_early_p99", "Deadline vs early, p99"),
+]
+STREAMING = ("early", "jit", "deadline")
+
+
+def table(exp: dict, cell_keys: list[str], cells: list[dict]) -> str:
+    name, pols = exp["name"], policies(exp)
     extra = EXTRA.get(name, [])
+    comps = [(k, h) for k, h in TABLE_COMPS
+             if any(not math.isnan(d[k][0]) for d in cells) and not (k == "jit_vs_best" and "deadline" in pols)]
+    stream = [p for p in STREAMING if p in pols]
+    has_ref = any(not math.isnan(d["vs_ref"][0]) for d in cells)
+    names = " / ".join(POLICY_NAMES[p] for p in pols)
     head = "".join(f"<th>{esc(LABELS.get(k, k))}</th>" for k in cell_keys)
     out = ['<div class="table-wrap"><table class="num results"><thead><tr>', head,
-           '<th>Second-token mean (s)<br><span class="sub">early / late / threshold / prefill-start</span></th>',
-           '<th>Late vs early<br><span class="sub">mean [95% CI]</span></th>',
-           '<th>Late faster<br><span class="sub">replicates</span></th>',
-           '<th>Prefill-start vs early<br><span class="sub">mean [95% CI]</span></th>',
-           '<th>Prefill-start vs best of early, late<br><span class="sub">mean [95% CI]</span></th>',
-           '<th>Threshold vs early<br><span class="sub">mean [95% CI]</span></th>',
-           '<th>Late vs early, p99<br><span class="sub">mean [95% CI]</span></th>',
-           '<th>Decision age at transfer, s<br><span class="sub">early / prefill-start</span></th>',
-           '<th>Memory held before 1st token, s<br><span class="sub">early / prefill-start</span></th>',
-           '<th>TTFT mean (s)</th>']
+           f'<th>Second-token mean (s)<br><span class="sub">{esc(names)}</span></th>']
+    for k, h in comps:
+        out.append(f'<th>{esc(h)}<br><span class="sub">mean [95% CI]</span></th>')
+        if k == "late_vs_early":
+            out.append('<th>Late faster<br><span class="sub">replicates</span></th>')
+    if has_ref:
+        (rk, rv), = exp["reference"].items()
+        out.append(f'<th>vs {esc(LABELS.get(rk, rk).lower())} {esc(rv)}<br><span class="sub">mean [95% CI]</span></th>')
+    if stream:
+        sn = " / ".join(POLICY_NAMES[p] for p in stream)
+        out += [f'<th>Decision age at transfer, s<br><span class="sub">{esc(sn)}</span></th>',
+                f'<th>Memory held before 1st token, s<br><span class="sub">{esc(sn)}</span></th>']
+    out.append('<th>TTFT mean (s)</th>')
     out += [f"<th>{esc(h)}</th>" for _, h, _, _ in extra]
     out.append("<th>Verdict</th></tr></thead><tbody>")
     for d in cells:
         tds = "".join(f"<td>{esc(cell_label(k, d['cell'][k]))}</td>" for k in cell_keys)
-        means = " / ".join(f"{d[f'{p}.second_mean']:.2f}" for p in POLICIES)
-        row = [f"<tr>{tds}<td>{means}</td>", ci_html(d["late_vs_early"]),
-               f"<td>{d['late_faster']} / {d['n_runs']}</td>",
-               ci_html(d["jit_vs_early"]), ci_html(d["jit_vs_best"]), ci_html(d["thr_vs_early"]),
-               ci_html(d["late_vs_early_p99"]),
-               f"<td>{d['early.decision_age_mean']:.2f} / {d['jit.decision_age_mean']:.2f}</td>",
-               f"<td>{d['early.mem_hold_pre_mean']:.2f} / {d['jit.mem_hold_pre_mean']:.2f}</td>",
-               f"<td>{d['early.ttft_mean']:.2f}</td>"]
-        row += [f"<td>{fmt(d[f'{p}.{m}'], kind)}</td>" for m, _, p, kind in extra]
-        row.append(f"<td class=\"verdict\">{esc(verdict(d))}</td></tr>")
+        means = " / ".join(f"{d[f'{p}.second_mean']:.2f}" for p in pols)
+        row = [f"<tr>{tds}<td>{means}</td>"]
+        for k, _ in comps:
+            row.append(ci_html(d[k]))
+            if k == "late_vs_early":
+                row.append(f"<td>{d['late_faster']} / {d['n_runs']}</td>")
+        if has_ref:
+            row.append(ci_html(d["vs_ref"]) if not math.isnan(d["vs_ref"][0]) else '<td class="ns">reference</td>')
+        if stream:
+            for m in ("decision_age_mean", "mem_hold_pre_mean"):
+                row.append("<td>" + " / ".join(f"{d[p + '.' + m]:.2f}" for p in stream) + "</td>")
+        row.append(f"<td>{d[f'{pols[0]}.ttft_mean']:.2f}</td>")
+        row += [f"<td>{fmt(d.get(f'{p}.{m}', math.nan), kind)}</td>" for m, _, p, kind in extra]
+        row.append(f"<td class=\"verdict\">{esc(verdict(d, pols))}</td></tr>")
         out.append("".join(row))
     out.append("</tbody></table></div>")
     return "".join(out)
+
+
+# --- decode memory sweeps: latency vs memory, and memory needed -------------------
+CAP_SERIES = [("early", "s1"), ("late", "s2"), ("deadline", "s3")]
+
+
+def _cap_groups(cell_keys, cells):
+    others = [k for k in cell_keys if k != CAP_KEY]
+    groups: dict = {}
+    for d in cells:
+        groups.setdefault(tuple(d["cell"][k] for k in others), []).append(d)
+    return others, {g: sorted(ds, key=lambda d: float(d["cell"][CAP_KEY])) for g, ds in groups.items()}
+
+
+def memory_needed(ds: list[dict], pols: list[str]) -> dict:
+    """Smallest swept memory from which (and above which) each policy's mean
+    second-token latency stays within CAP_TOL of the best policy's at the
+    largest memory. None = not even at the largest."""
+    best = min(ds[-1][f"{p}.second_mean"] for p in pols)
+    need = {}
+    for p in pols:
+        ok = None
+        for d in reversed(ds):
+            if d[f"{p}.second_mean"] <= (1 + CAP_TOL) * best:
+                ok = float(d["cell"][CAP_KEY])
+            else:
+                break
+        need[p] = ok
+    return need
+
+
+def _y_ticks(lo: float, hi: float, log: bool) -> list[float]:
+    if log:
+        cands = [m * 10 ** e for e in range(-1, 4) for m in (1, 2, 5)]
+        return [t for t in cands if lo <= t <= hi]
+    step = nice_step((hi - lo) / 4 or 0.5)
+    t, out = math.ceil(lo / step) * step, []
+    while t <= hi + 1e-9:
+        out.append(round(t, 6))
+        t += step
+    return out
+
+
+def capacity_block(exp: dict, cell_keys: list[str], cells: list[dict]) -> str:
+    pols = policies(exp)
+    if CAP_KEY not in cell_keys or "deadline" not in pols:
+        return ""
+    name = exp["name"]
+    others, groups = _cap_groups(cell_keys, cells)
+    series = [(p, c) for p, c in CAP_SERIES if p in pols]
+    vals = [d[f"{p}.second_mean"] for ds in groups.values() for d in ds for p, _ in series]
+    lo, hi = min(vals), max(vals)
+    log = hi / lo > 4
+    if log:
+        y0, y1 = lo / 1.15, hi * 1.15
+    else:
+        pad = (hi - lo) * 0.1 or 0.2
+        y0, y1 = max(lo - pad, 0.0), hi + pad
+    figs = []
+    for gi, (g, ds) in enumerate(groups.items()):
+        caps = [float(d["cell"][CAP_KEY]) for d in ds]
+        W, H, ml, mr, mt, mb = 380, 260, 46, 70, 14, 44
+        pw, ph = W - ml - mr, H - mt - mb
+        lx0, lx1 = math.log(min(caps)), math.log(max(caps))
+        X = lambda c: ml + (math.log(c) - lx0) / ((lx1 - lx0) or 1) * pw
+        if log:
+            Y = lambda v: mt + (1 - (math.log(v) - math.log(y0)) / (math.log(y1) - math.log(y0))) * ph
+        else:
+            Y = lambda v: mt + (1 - (v - y0) / (y1 - y0)) * ph
+        title = " · ".join(chart_label(k, v) for k, v in zip(others, g)) or exp.get("title", name)
+        sv = [f'<svg class="capchart" viewBox="0 0 {W} {H}" role="img" aria-labelledby="{name}-cap{gi}">',
+              f'<title id="{name}-cap{gi}">{esc(title)}: mean second-token latency against decode KV memory '
+              f'per instance, one line per binding policy</title>']
+        for t in _y_ticks(y0, y1, log):
+            sv.append(f'<line class="grid" x1="{ml}" x2="{ml + pw}" y1="{Y(t):.1f}" y2="{Y(t):.1f}"/>')
+            sv.append(f'<text class="tick" x="{ml - 6}" y="{Y(t) + 3:.1f}" text-anchor="end">{t:g}</text>')
+        for c in caps:
+            sv.append(f'<text class="tick" x="{X(c):.1f}" y="{mt + ph + 14}" text-anchor="middle">{c:g}</text>')
+        sv.append(f'<text class="axis-label" x="{ml + pw / 2}" y="{H - 8}" text-anchor="middle">'
+                  f'Decode KV memory per instance, GB (log scale)</text>')
+        sv.append(f'<text class="axis-label" x="4" y="{mt - 2}">s{" (log)" if log else ""}</text>')
+        ends = []
+        for p, cls in series:
+            pts = [(X(c), Y(d[f"{p}.second_mean"])) for c, d in zip(caps, ds)]
+            sv.append(f'<polyline class="line {cls}" fill="none" points="' +
+                      " ".join(f"{a:.1f},{b:.1f}" for a, b in pts) + '"/>')
+            for (a, b), c, d in zip(pts, caps, ds):
+                sv.append(f'<circle class="dot {cls}" cx="{a:.1f}" cy="{b:.1f}" r="4"/>')
+                tip = (f"{title} — {POLICY_NAMES[p]} at {c:g} GB: {d[f'{p}.second_mean']:.2f} s mean "
+                       f"second-token latency; memory wait {d[f'{p}.mem_wait_mean']:.2f} s")
+                sv.append(f'<circle class="hit" cx="{a:.1f}" cy="{b:.1f}" r="10" data-tip="{esc(tip)}"/>')
+            ends.append([pts[-1][1], POLICY_NAMES[p]])
+        ends.sort()
+        for i in range(1, len(ends)):  # keep line-end labels 12 px apart
+            ends[i][0] = max(ends[i][0], ends[i - 1][0] + 12)
+        for yv, lab in ends:
+            sv.append(f'<text class="end-label" x="{ml + pw + 8}" y="{yv + 4:.1f}">{esc(lab)}</text>')
+        sv.append("</svg>")
+        figs.append(f'<figure class="cap-fig"><figcaption>{esc(title)}</figcaption>{"".join(sv)}</figure>')
+    legend = ('<div class="legend">' + "".join(f'<span><i class="sw {c}"></i>{POLICY_NAMES[p]}</span>'
+                                               for p, c in series) +
+              '<span class="muted">mean second-token latency over replicates</span></div>')
+    # memory needed table
+    head = "".join(f"<th>{esc(LABELS.get(k, k))}</th>" for k in others)
+    rows = []
+    for g, ds in groups.items():
+        need = memory_needed(ds, pols)
+        cells_html = []
+        for p in pols:
+            v = need[p]
+            txt = (f"> {max(float(d['cell'][CAP_KEY]) for d in ds):g} GB" if v is None else
+                   f"≤ {v:g} GB" if v == float(ds[0]["cell"][CAP_KEY]) else f"{v:g} GB")
+            cells_html.append(f"<td>{txt}</td>")
+        rows.append("<tr>" + "".join(f"<td>{esc(cell_label(k, v))}</td>" for k, v in zip(others, g)) +
+                    "".join(cells_html) + "</tr>")
+    need_tbl = ('<h3 class="subhead">Decode memory needed</h3>'
+                f'<p class="note">Smallest swept memory per decode instance from which a policy stays within '
+                f'{CAP_TOL * 100:.0f}% of the best policy\'s mean second-token latency at the largest memory '
+                f'(and at every larger setting). "≤" = still within at the smallest memory tried.</p>'
+                '<div class="table-wrap"><table class="num"><thead><tr>' + head +
+                "".join(f"<th>{esc(POLICY_NAMES[p])}</th>" for p in pols) + "</tr></thead><tbody>" +
+                "".join(rows) + "</tbody></table></div>")
+    return f'<div class="cap-block">{legend}<div class="cap-grid">{"".join(figs)}</div>{need_tbl}</div>'
 
 
 def setup_line(exp: dict) -> str:
@@ -366,8 +586,9 @@ def section(exp: dict, cell_keys, cells, unit_kind, n_rows: int) -> str:
     {setup_line(exp)}
   </header>
   {take}
-  {forest_svg(name, cell_keys, cells)}
-  {table(name, cell_keys, cells)}
+  {forest_svg(name, cell_keys, cells, policies(exp))}
+  {capacity_block(exp, cell_keys, cells)}
+  {table(exp, cell_keys, cells)}
 </section>"""
 
 
@@ -386,7 +607,19 @@ svg .pt.s2 { fill: var(--series-2); } svg .pt.s4 { fill: var(--series-4); }
 .forest-fig { margin: 14px 0 10px; }
 .forest-fig .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
 td.sig { font-weight: 600; } td.ns { color: var(--ink-3); }
-td.verdict { text-align: left; white-space: normal; min-width: 14ch; }
+td.verdict { text-align: left; white-space: normal; min-width: 24ch; }
+.sw.s3 { background: var(--series-3); }
+svg .line.s3 { stroke: var(--series-3); } svg .dot.s3 { fill: var(--series-3); }
+svg .ci.s3 { stroke: var(--series-3); } svg .pt.s3 { fill: var(--series-3); }
+svg .line { stroke-width: 2; stroke-linejoin: round; }
+svg .dot.s1 { fill: var(--series-1); } svg .dot.s2 { fill: var(--series-2); }
+svg .end-label { font-size: 11px; fill: var(--ink-2); }
+.cap-grid { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0 4px; }
+.cap-fig { margin: 0; flex: 1 1 340px; max-width: 480px; }
+.cap-fig figcaption { font-size: 13px; font-weight: 600; color: var(--ink-2); margin-bottom: 2px; }
+svg.capchart { background: var(--surface); border-radius: 6px; width: 100%; height: auto; }
+.cap-block { margin: 14px 0 10px; }
+h3.subhead { font-size: 14px; margin: 14px 0 4px; }
 """
 
 
@@ -415,12 +648,14 @@ def main() -> None:
         toc.append(f'<li><a href="#{esc(exp["name"])}">{esc(exp.get("title", exp["name"]))}</a></li>')
         for d in cells:
             lab = ", ".join(f"{k.split('.')[-1]}={d['cell'][k]}" for k in cell_keys)
-            m, lo, hi = d["late_vs_early"]
-            jm, jlo, jhi = d["jit_vs_early"]
-            bm, blo, bhi = d["jit_vs_best"]
-            print(f"{exp['name']:20s} {lab:55s} late {m*100:+6.1f} [{lo*100:+6.1f},{hi*100:+6.1f}]  "
-                  f"jit {jm*100:+6.1f} [{jlo*100:+6.1f},{jhi*100:+6.1f}]  jit-vs-best {bm*100:+6.1f} "
-                  f"[{blo*100:+6.1f},{bhi*100:+6.1f}]  age {d['early.decision_age_mean']:.2f}")
+            shown = [(k, d[k]) for k in ("late_vs_early", "jit_vs_early", "jit_vs_best", "dl_vs_early",
+                                         "dl_vs_late", "dl_vs_best", "vs_ref") if not math.isnan(d[k][0])]
+            print(f"{exp['name']:16s} {lab:50s} " + "  ".join(
+                f"{k} {m * 100:+6.1f} [{lo * 100:+6.1f},{hi * 100:+6.1f}]" for k, (m, lo, hi) in shown))
+        if CAP_KEY in cell_keys and "deadline" in policies(exp):
+            _, groups = _cap_groups(cell_keys, cells)
+            for g, ds in groups.items():
+                print(f"{exp['name']:16s} memory needed {g}: {memory_needed(ds, policies(exp))}")
 
     heads = "".join(f"<li>{h}</li>" for h in HEADLINES)
     doc = f"""<!DOCTYPE html>
@@ -434,21 +669,24 @@ def main() -> None:
     <header class="intro">
       <p class="eyebrow">6.5820 project · early vs. late decode binding · follow-up batch</p>
       <h1>Follow-up experiments</h1>
-      <p class="lede">{len(parts)} experiments, {total} simulation runs. Four policies in every setting:
+      <p class="lede">{len(parts)} experiments, {total} simulation runs. Policies:
       <b>early</b> (bind on arrival, stream KV), <b>late</b> (bind after prefill, send all KV),
-      <b>threshold</b> (early iff estimated rho ≥ 1), and <b>prefill-start</b> (bind when prefill starts,
-      stream KV).</p>
+      <b>threshold</b> (early iff estimated rho ≥ 1), <b>prefill-start</b> (bind when prefill starts,
+      stream KV) and <b>deadline</b> (bind during prefill, one and a half estimated transfer times before it
+      ends, and stream). The first eight experiments compare the first four; the decode-memory experiments
+      compare early, late, prefill-start and deadline.</p>
       {f'<ul class="summary-list">{heads}</ul>' if heads else ''}
     </header>
     <section id="method">
       <h2>Method</h2>
       <p>Metric: second-token latency (arrival to second token), the first token that needs the KV cache at
-      the decode instance. Each setting is run over replicates: four disjoint windows of the trace
-      (<code>workload.skip</code>, each rescaled to the same mean arrival rate), or four seeds for synthetic
-      workloads. Within a replicate every policy sees the same requests and the same background traffic, so
+      the decode instance. Each setting is run over replicates: disjoint windows of the trace
+      (<code>workload.skip</code>, each rescaled to the same mean arrival rate), or seeds for synthetic
+      workloads (the count is given per experiment). Within a replicate every policy sees the same requests and the same background traffic, so
       policies are compared <em>paired</em>: we take, per replicate, a policy's mean ÷ early's mean − 1, and
       put a 95% t interval on the average over replicates (seeds within a window are averaged first, since
-      they share requests). With four replicates the t multiplier is 3.18, so intervals are conservative.
+      they share requests). With three or four replicates the t multiplier is 4.30 or 3.18, so intervals are
+      conservative.
       A difference is shown in bold only when its interval excludes zero.</p>
       <p>"Decision age" is the time from the binding decision to the first KV byte moving. "Memory held before
       first token" is how long decode KV memory is reserved before the request's first token exists.

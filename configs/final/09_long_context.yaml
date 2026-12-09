@@ -1,0 +1,23 @@
+# Long prompts, short outputs (RAG, agentic tool calls). Early binding
+# reserves decode KV memory for the whole prefill, while on a fast path the
+# transfer it hides is short. Sweep decode memory per instance to see how
+# much each binding policy needs. 3 prefill : 1 decode instance (24 : 8), the
+# decode-lean mix this workload calls for. max_prompt keeps the requests
+# identical at every capacity (25 GB holds 76k tokens).
+# Fast network only: here the transfer early binding hides is short, so its
+# memory cost decides. (Congested networks are covered by lean_decode and the
+# first eight experiments; a congested run of this workload takes 15-30 min
+# of simulation, hundreds of long-lived 10 GB flows among background traffic.)
+name: long_context
+title: "Long context, short output: decode memory needed"
+question: "How much decode memory does each binding policy need for long-prompt, short-output requests, and does deadline binding get early binding's latency with late binding's memory?"
+base:
+  cluster: {placement: by_server, pd_ratio: [3, 1]}
+  workload: {kind: synthetic, max_requests: 600, rate: 2.5, prompt_tokens: 32000, prompt_sigma: 0.8,
+             max_prompt: 64000, output_tokens: 64}
+grid:
+  instances.decode_kv_capacity_gb: [150, 80, 50, 35, 25]
+  seed: [1, 2, 3]
+  router.policy: [early, late, jit, deadline]
+variants:
+  - {label: fast network, set: {network.nics_per_server: 8, network.oversubscription: 1, background.load: 0.0}}

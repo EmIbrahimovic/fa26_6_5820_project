@@ -1,0 +1,17 @@
+# The same question on a real trace: Mooncake (median prompt 6.3k, median
+# output 30 tokens) at twice its native rate, 3 prefill : 1 decode instance,
+# decode memory per instance swept. max_prompt as in long_context.
+name: lean_decode
+title: "Mooncake trace, decode-lean provisioning"
+question: "On the Mooncake trace with 3 prefill instances per decode instance, how much decode memory does each binding policy need?"
+base:
+  cluster: {placement: by_server, pd_ratio: [3, 1]}
+  workload: {max_requests: 1000, rate_scale: 2, max_prompt: 64000}
+grid:
+  instances.decode_kv_capacity_gb: [150, 80, 50, 35, 25]
+  workload.skip: [0, 5000, 10000, 15000]
+  seed: [1]
+  router.policy: [early, late, jit, deadline]
+variants:
+  - {label: fast network, set: {network.nics_per_server: 8, network.oversubscription: 1, background.load: 0.0}}
+  - {label: congested network, set: {network.nics_per_server: 1, network.oversubscription: 4, background.load: 0.3}}
