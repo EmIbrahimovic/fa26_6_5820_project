@@ -80,6 +80,29 @@ def cfg_key(cfg: dict) -> str:
     return hashlib.sha1(json.dumps(_norm(cfg), sort_keys=True, default=str).encode()).hexdigest()
 
 
+# Knobs added to configs/default.yaml after runs were cached, and the only
+# policies they affect. For any other policy the run is the same with or
+# without the knob, so the cache also finds it under the key without it.
+LATER_KNOBS = {("router", "deadline_margin"): ("deadline", "deadline_mem")}
+
+
+def cache_keys(cfg: dict) -> list[str]:
+    keys = [cfg_key(cfg)]
+    old = {sec: dict(v) if isinstance(v, dict) else v for sec, v in cfg.items()}
+    dropped = False
+    for (sec, knob), pols in LATER_KNOBS.items():
+        if cfg["router"]["policy"] not in pols and knob in old.get(sec, {}):
+            del old[sec][knob]
+            dropped = True
+    if dropped:
+        keys.append(cfg_key(old))
+    return keys
+
+
+def cached(cache: dict, cfg: dict):
+    return next((cache[k] for k in cache_keys(cfg) if k in cache), None)
+
+
 def _init_worker(niceness: int) -> None:
     try:
         os.nice(niceness)
@@ -124,9 +147,8 @@ def main() -> None:
     todo: dict[str, dict] = {}
     for exp, runs in exps:
         for _, cfg in runs:
-            k = cfg_key(cfg)
-            if k not in cache:
-                todo.setdefault(k, cfg)
+            if cached(cache, cfg) is None:
+                todo.setdefault(cfg_key(cfg), cfg)
     total = sum(len(r) for _, r in exps)
     unique = len({cfg_key(c) for _, r in exps for _, c in r})
     for exp, runs in exps:
@@ -151,7 +173,7 @@ def main() -> None:
                       f"({s['wall_s']:.0f}s)  elapsed {el / 60:.1f} min, ~{eta / 60:.0f} min left", flush=True)
 
     for exp, runs in exps:
-        rows = [{**point, **cache[cfg_key(cfg)]} for point, cfg in runs]
+        rows = [{**point, **cached(cache, cfg)} for point, cfg in runs]
         path = out / exp["name"] / "summary.csv"
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", newline="") as fh:

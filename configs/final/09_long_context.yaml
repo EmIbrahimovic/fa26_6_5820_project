@@ -1,8 +1,8 @@
 # Long prompts, short outputs (RAG, agentic tool calls). Early binding
 # reserves decode KV memory for the whole prefill, while on a fast path the
 # transfer it hides is short. Sweep decode memory per instance to see how
-# much each binding policy needs. 3 prefill : 1 decode instance (24 : 8), the
-# decode-lean mix this workload calls for. max_prompt keeps the requests
+# much each binding policy needs, with 8 or 4 decode instances (24 : 8 or
+# 28 : 4 prefill : decode), the decode-lean mixes this workload calls for. max_prompt keeps the requests
 # identical at every capacity (25 GB holds 76k tokens).
 # Fast network only: here the transfer early binding hides is short, so its
 # memory cost decides. (Congested networks are covered by lean_decode and the
@@ -18,6 +18,8 @@ base:
 grid:
   instances.decode_kv_capacity_gb: [150, 80, 50, 35, 25]
   seed: [1, 2, 3]
-  router.policy: [early, late, jit, deadline]
+  router.policy: [early, late, jit, deadline, deadline_mem]
 variants:
-  - {label: fast network, set: {network.nics_per_server: 8, network.oversubscription: 1, background.load: 0.0}}
+  - {label: 8 decode instances, set: {network.nics_per_server: 8, network.oversubscription: 1, background.load: 0.0}}
+  - {label: 4 decode instances, set: {network.nics_per_server: 8, network.oversubscription: 1, background.load: 0.0,
+                                      cluster.pd_ratio: [7, 1]}}

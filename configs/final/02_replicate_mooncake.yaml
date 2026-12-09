@@ -11,4 +11,4 @@ grid:
   background.load: [0.3, 0.6]
   workload.skip: [0, 5000, 10000, 15000]
   seed: [1]
-  router.policy: [early, late, threshold, jit]
+  router.policy: [early, late, threshold, jit, deadline_mem]

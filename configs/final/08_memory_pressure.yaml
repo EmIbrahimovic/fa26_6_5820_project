@@ -19,4 +19,4 @@ grid:
   workload.rate_scale: [1, 2]
   workload.skip: [0, 2500, 5000, 7500, 10000, 12500, 15000, 17500]
   seed: [1]
-  router.policy: [early, late, threshold, jit]
+  router.policy: [early, late, threshold, jit, deadline_mem]

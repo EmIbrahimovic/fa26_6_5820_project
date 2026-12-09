@@ -11,7 +11,7 @@ grid:
   instances.decode_kv_capacity_gb: [150, 80, 50, 35, 25]
   workload.skip: [0, 5000, 10000, 15000]
   seed: [1]
-  router.policy: [early, late, jit, deadline]
+  router.policy: [early, late, jit, deadline, deadline_mem]
 variants:
   - {label: fast network, set: {network.nics_per_server: 8, network.oversubscription: 1, background.load: 0.0}}
   - {label: congested network, set: {network.nics_per_server: 1, network.oversubscription: 4, background.load: 0.3}}

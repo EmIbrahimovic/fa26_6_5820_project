@@ -12,4 +12,4 @@ grid:
   network.oversubscription: [4, 8]
   workload.skip: [0, 2000, 4000, 6000]
   seed: [1, 2]
-  router.policy: [early, late, threshold, jit]
+  router.policy: [early, late, threshold, jit, deadline_mem]
