@@ -93,3 +93,42 @@ def test_simulator_agrees_with_late_win_threshold(rho_e):
     early = second("early", nic_e)
     assert second("late", nic_edge * 1.02) < early
     assert second("late", nic_edge * 0.98) > early
+
+
+# --- decode memory-time --------------------------------------------------
+
+@pytest.mark.parametrize("policy", ["early", "jit", "deadline", "late"])
+@pytest.mark.parametrize("nic_gbps", [5, 400])
+@pytest.mark.parametrize("prompt", [4096, 16000])
+def test_simulator_matches_hold_time(policy, nic_gbps, prompt):
+    """One request, no queueing: the decode reservation is held from binding
+    to the last decode step exactly as hold_time() says, for every policy and
+    on both a slow path (rho < 1) and a fast one."""
+    from analysis.math_model import hold_time
+    cfg = one_request_cfg(policy, nic_gbps, prompt)
+    sim = Simulation(cfg, requests=[Request(0, 0.0, prompt, 4)]).run()
+    r = sim.requests[0]
+    step = sim.perf.decode_iter_time(1, prompt + 1)
+    margin = cfg["router"]["deadline_margin"]
+    expected = hold_time(sim.perf, prompt, 4, nic_gbps * 1e9 / 8, policy, step=step, margin=margin)
+    assert r.completion - r.mem_reserved == pytest.approx(expected, rel=1e-4)
+
+
+def test_memory_time_ordering_and_deadline_cases():
+    from analysis.math_model import hold_time, memory_time
+    from sim.config import ROOT
+    from sim.profiles import PerfModel
+    perf = PerfModel(load_config(), ROOT)
+    fast, slow = 400e9 / 8, 5e9 / 8
+    for bw in (fast, slow):
+        e, j, d, l = (memory_time(perf, 32000, 64, bw, p) for p in ("early", "jit", "deadline", "late"))
+        assert e >= j >= d
+    # Fast path: deadline holds margin * x + decode, far below early.
+    x = perf.kv_bytes(32000) / fast
+    assert hold_time(perf, 32000, 64, fast, "deadline") == pytest.approx(1.5 * x + 63 * 0.040)
+    assert memory_time(perf, 32000, 64, fast, "early") > 2 * memory_time(perf, 32000, 64, fast, "deadline")
+    # Slow path (x > T_pf): deadline binds at prefill start, like jit.
+    assert hold_time(perf, 4096, 64, slow, "deadline") == hold_time(perf, 4096, 64, slow, "jit")
+    # Queueing only adds to early.
+    assert hold_time(perf, 4096, 64, fast, "early", queue=2.0) == pytest.approx(
+        hold_time(perf, 4096, 64, fast, "early") + 2.0)
