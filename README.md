@@ -22,8 +22,9 @@ data/download.sh                       # traces + SplitwiseSim profiling table
 .venv/bin/python -m experiments.sweep configs/sweep_oversub_bg.yaml
 .venv/bin/python -m analysis.plot_sweep results/oversub_bg/summary.csv \
     --x network.oversubscription --y background.load
-.venv/bin/python -m analysis.math_model                      # plan §4 curves + crossover
+.venv/bin/python -m analysis.math_model                      # plan §4 curves, crossover, memory-time table
 .venv/bin/python -m experiments.batch configs/final/*.yaml   # all follow-up experiments at once
+.venv/bin/python -m analysis.final_report                    # -> reports/final_experiments.html
 ```
 
 `experiments.batch` runs several experiment files on one shared pool: half the
@@ -54,11 +55,11 @@ override any of them with `--set dotted.key=value` or in a sweep's `grid`.
 | [sim/profiles.py](sim/profiles.py) | 3.6, 3.8 | Prefill / decode timing tables |
 | [sim/instances.py](sim/instances.py) | 3.6, 3.8 | Prefill queues + batching, decode memory + continuous batching |
 | [sim/router.py](sim/router.py) | 3.9 | Stale snapshots, bandwidth and decode-cost estimates |
-| [sim/policies/](sim/policies/) | 3.10 | `early`, `late`, `threshold` behind one interface |
+| [sim/policies/](sim/policies/) | 3.10 | `early`, `late`, `threshold`, `jit` (prefill start), `deadline` (latest start that hides the transfer), `deadline_mem` (deadline, only into free decode memory, else late) behind one interface |
 | [sim/metrics.py](sim/metrics.py) | 3.11 | Per-request CSV, run summaries |
 | [sim/system.py](sim/system.py) | 3 | Wires it all together; request lifecycle |
-| [analysis/math_model.py](analysis/math_model.py) | 4 | Closed-form model, late-vs-early crossover; plot in [reports/figures/math_model.png](reports/figures/math_model.png) |
-| [tests/](tests/) | 5.1, 5.2 | Network unit tests, simulator vs. closed form |
+| [analysis/math_model.py](analysis/math_model.py) | 4 | Closed-form model: late-vs-early crossover ([plot](reports/figures/math_model.png)); decode memory-time per policy and per trace ([plot](reports/figures/memory_time.png)) |
+| [tests/](tests/) | 5.1, 5.2 | Network unit tests, simulator vs. closed form (latency and decode memory-time), router accounting, deadline binding |
 
 ## Decisions taken on the plan's open questions (§9)
 
@@ -105,13 +106,38 @@ Other modelling choices worth knowing:
 
 ## Status against the plan
 
-Done: §3.1–3.11 (except the optional migration policy), §4, §5.1, §5.2, and
-the sweep and plotting tooling for §6.
+Done: §3.1–3.11 (except the optional migration policy), §4, §5.1, §5.2, the
+sweep and plotting tooling for §6, and the follow-up batch: 11 experiments,
+1,094 runs, written up in
+[reports/final_experiments.html](reports/final_experiments.html).
+
+Added beyond the plan: the `jit`, `deadline` and `deadline_mem` policies; the
+decode memory-time model in `analysis/math_model.py`; and router accounting
+for streaming transfers that are committed but not started.
+
+Main results (details and confidence intervals in the report):
+
+* Where decode memory is plentiful, early binding beats late by 8–46% on
+  second-token latency, even when the transfer cannot keep up with prefill
+  (rho well below 1). The original hypothesis (early wins only while rho ≥ 1)
+  does not hold, and a rho-threshold rule is slower than plain early.
+* Early binding's cost is decode memory: it reserves KV memory through
+  prefill queueing and prefill. When memory is tight, late beats early by up
+  to 35%, and early needs twice the decode memory to stay within 10% of the
+  best.
+* `deadline_mem` streams from prefill end minus 1.5 estimated transfer times,
+  but only into free decode memory; otherwise it binds late. In 32 settings
+  it beats the better of early and late in 11, ties in 17, and is behind in 4
+  (by at most 3.3%). It beats both by up to 21% where memory is tight.
 
 Not done:
 
 * **Early + migrate** (Llumnix-style) policy, which the plan marks optional.
 * **§5.3/5.4**: reproducing DistServe / NetKV / ObjectCache trends and
-  cross-checking against LLMServingSim 2.0.
-* **Fitting the threshold rule** (§6, week 6). The `threshold` policy exists
-  with a fixed `router.threshold` (default 1.0).
+  cross-checking against LLMServingSim 2.0. The network model is flow-level
+  max-min fairness, with no congestion control, incast or PFC; a packet-level
+  spot check is the main missing validation.
+* **Fitting the threshold rule** (§6, week 6) is superseded. No rho threshold
+  separates the early and late wins; decode memory pressure does.
+* **Newer inputs**: the Azure 2024 week-long traces, Mooncake's tool-agent
+  trace, and timing for current engines and MLA-sized KV caches.

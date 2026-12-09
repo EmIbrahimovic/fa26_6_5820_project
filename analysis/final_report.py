@@ -9,7 +9,9 @@ intervals on the relative differences:
 
 * late, prefill-start (jit), threshold and deadline vs early;
 * deadline vs late; jit and deadline vs the better of early and late *in that
-  replicate* (does the policy beat both?);
+  replicate* (does the policy beat both?). "deadline" in the report is the
+  memory-aware policy (deadline_mem); plain deadline binding is shown as
+  "deadline, no memory check";
 * with ``reference: {key: value}`` in the experiment file, every cell vs the
   cell with that value (e.g. deadline margin 1.0 and 3.0 vs 1.5).
 
@@ -40,7 +42,7 @@ from analysis.make_report import CSS, JS, value_label
 from sim.config import ROOT
 
 POLICY_NAMES = {"early": "early", "late": "late", "threshold": "threshold", "jit": "prefill-start",
-                "deadline": "deadline"}
+                "deadline": "deadline, no memory check", "deadline_mem": "deadline"}
 # (key, policy, reference, metric); reference "best" = the better of early and
 # late in the same replicate.
 COMPS = [
@@ -52,9 +54,13 @@ COMPS = [
     ("dl_vs_early", "deadline", "early", "second_mean"),
     ("dl_vs_late", "deadline", "late", "second_mean"),
     ("dl_vs_best", "deadline", "best", "second_mean"),
+    ("dm_vs_early", "deadline_mem", "early", "second_mean"),
+    ("dm_vs_late", "deadline_mem", "late", "second_mean"),
+    ("dm_vs_best", "deadline_mem", "best", "second_mean"),
     ("late_vs_early_p99", "late", "early", "second_p99"),
     ("jit_vs_early_p99", "jit", "early", "second_p99"),
     ("dl_vs_early_p99", "deadline", "early", "second_p99"),
+    ("dm_vs_early_p99", "deadline_mem", "early", "second_p99"),
 ]
 NAN3 = (math.nan, math.nan, math.nan)
 METRICS = ("second_mean", "second_p99", "ttft_mean", "decision_age_mean", "mem_hold_pre_mean",
@@ -88,17 +94,18 @@ EXTRA = {
     "bursty_background": [("bg_carried_load", "Background carried", "early", "pct")],
     "memory_pressure": [("n_requests", "Requests kept", "early", "int"),
                         ("mem_wait_mean", "Memory wait, early (s)", "early", "s"),
-                        ("mem_wait_mean", "Memory wait, late (s)", "late", "s")],
+                        ("mem_wait_mean", "Memory wait, late (s)", "late", "s"),
+                        ("mem_wait_mean", "Memory wait, deadline (s)", "deadline_mem", "s")],
     "arrival_burstiness": [("prefill_queue_mean", "Prefill queue, mean (s)", "early", "s")],
     "long_context": [("n_requests", "Requests kept", "early", "int"),
                      ("mem_wait_mean", "Memory wait, early (s)", "early", "s"),
-                     ("mem_wait_mean", "Memory wait, deadline (s)", "deadline", "s"),
+                     ("mem_wait_mean", "Memory wait, deadline (s)", "deadline_mem", "s"),
                      ("exposed_mean", "Exposed transfer, late (s)", "late", "s"),
-                     ("exposed_mean", "Exposed transfer, deadline (s)", "deadline", "s")],
+                     ("exposed_mean", "Exposed transfer, deadline (s)", "deadline_mem", "s")],
     "lean_decode": [("mem_wait_mean", "Memory wait, early (s)", "early", "s"),
-                    ("mem_wait_mean", "Memory wait, deadline (s)", "deadline", "s"),
+                    ("mem_wait_mean", "Memory wait, deadline (s)", "deadline_mem", "s"),
                     ("exposed_mean", "Exposed transfer, late (s)", "late", "s"),
-                    ("exposed_mean", "Exposed transfer, deadline (s)", "deadline", "s"),
+                    ("exposed_mean", "Exposed transfer, deadline (s)", "deadline_mem", "s"),
                     ("decode_util", "Decode utilisation, early", "early", "pct")],
     "deadline_margin": [("exposed_mean", "Exposed transfer (s)", "deadline", "s"),
                         ("mem_wait_mean", "Memory wait (s)", "deadline", "s")],
@@ -106,8 +113,65 @@ EXTRA = {
 
 # Written after reading the results: one paragraph per experiment, and the
 # headline list at the top. Experiments without an entry show only the numbers.
-FINDINGS: dict[str, str] = {}
-HEADLINES: list[str] = []
+FINDINGS: dict[str, str] = {
+    "replicate_code": "Late binding is slower than early in all four settings, by 8.1–12.2%, although most "
+    "transfers cannot keep up with prefill (rho well below 1). Prefill-start binding is within 1% of early; "
+    "threshold is 7.9–11.8% slower. Deadline binding is within 1.1% of early and 6.5–10.0% faster than late, "
+    "and holds decode memory for 0.3–0.6 s before the first token instead of early's 1.8–3.1 s.",
+    "replicate_mooncake": "Late is 28.7–46.1% slower than early, and threshold 3.9–25.4% slower. Deadline is "
+    "20–31% faster than late and within 3.3% of early; at 4:1 it is significantly behind early by 1.4% and "
+    "3.3%. A likely cause: binding later leaves less slack when a congested path slows down.",
+    "placement": "Rack-mixed placement puts late within 0.9% of early and threshold within 0.1%, and at 8:1 "
+    "it nearly halves second-token latency (5.91 s to 3.19 s). Where prefill and decode sit matters more than "
+    "when the router binds.",
+    "bursty_background": "Late is 10.7–13.5% slower than early whatever the on/off pattern of the background "
+    "traffic: burstier competing traffic does not reward late binding's fresher choice.",
+    "staleness": "Late is 7.3–9.0% slower than early for every snapshot age from 0 to 1 s. A stale view is "
+    "not what keeps late behind, and a fresher one does not rescue it.",
+    "arrival_burstiness": "Late is slower than early at every burstiness level: 51.8% with Poisson arrivals, "
+    "24.2% at gap CV 4 and 19.6% at CV 12. Bursty arrivals narrow the gap but never close it.",
+    "fidelity": "Late stays 12.1–12.4% slower than early with half-efficient streaming, a 10 ms pull handshake "
+    "or 4 NICs per transfer. Only a full 8-NIC fabric closes the gap (+1.6%), as in the placement experiment.",
+    "memory_pressure": "With 20 GB of decode memory per instance at twice the trace rate, early binding waits "
+    "4.1 s on average for memory and late beats it by 28.8%. Deadline binding beats both: 41.9% faster than "
+    "early and 18.5% [12.0, 25.1] faster than late (p99 21.8% lower than early). In the other three settings "
+    "it is within 3.1% of early.",
+    "long_context": "With 8 decode instances memory never binds (early waits at most 0.5 s, at 25 GB): early, "
+    "prefill-start and deadline are within 1.7% of each other and late is 3.7% slower, since on a fast path "
+    "the transfer early binding hides is short. With 4 decode instances memory binds below 50 GB. At 25 GB "
+    "early waits 5.0 s for memory and is 35% slower than late, while deadline is 37.7% faster than early and "
+    "4.1% [3.8, 4.4] faster than late. To stay within 10% of the best, early needs 50 GB per decode instance; "
+    "late and deadline need 25 GB.",
+    "lean_decode": "Fast network: with 80 GB or more all policies are within 4.5% of each other. At 50 GB early "
+    "waits 0.70 s for memory and is 27% slower than late, while deadline beats both (29.7% faster than early, "
+    "3.4% [1.4, 5.3] faster than late, p99 halved). Congested network: with ample memory early and deadline "
+    "lead and late is about 20% slower. At 50 GB deadline beats both by 21% [16, 26], and at 25 GB it ties "
+    "late. Without the memory check, deadline binding loses to late by 22–24% at 25–35 GB on the congested "
+    "network: the transfer is longer than prefill, so it binds at prefill start, holds memory through prefill "
+    "and queues for memory that is not free.",
+    "deadline_margin": "The safety margin barely matters. A margin of 1.0 is within 0.3% of 1.5; 3.0 is 1.4% "
+    "slower on the fast network and 4.1% slower (not significant) on the congested one. (Deadline binding "
+    "without the memory check, at 50 GB.)",
+}
+HEADLINES: list[str] = [
+    "<b>Early binding beats late on latency wherever decode memory is plentiful</b>: by 8–12% on the Azure "
+    "code trace and 20–46% on Mooncake, even though most transfers cannot keep up with prefill (rho well below "
+    "1). The original hypothesis, that early wins only while rho ≥ 1, does not hold, and a rho-threshold "
+    "rule is 4–25% slower than plain early.",
+    "<b>Early binding's cost is decode memory.</b> It reserves the request's KV memory through prefill "
+    "queueing and prefill: 1.2–1.4× the decode memory-time of late binding on the Mooncake traces "
+    "(<code>analysis/math_model.py</code>). When memory is tight, late beats early by up to 35%, and early "
+    "needs twice the decode memory (50 vs 25 GB per instance) to stay within 10% of the best.",
+    "<b>Deadline binding gets both.</b> It streams from prefill end minus 1.5 estimated transfer times, but "
+    "only into free decode memory; otherwise it binds at prefill end. Across 32 settings it beats the better "
+    "of early and late in 11, ties in 17, and is behind in 4, by at most 3.3%. Where memory is tight it beats "
+    "both by up to 21% (and early by up to 42%).",
+    "<b>The memory check is what makes it work</b>: without it, deadline binding loses to late by 22–24% when "
+    "memory is saturated on a congested network.",
+    "<b>Layout matters more than binding time.</b> Rack-mixed placement or a full 8-NIC fabric puts all policies "
+    "within about 1–2% and halves second-token latency at 8:1 oversubscription. A router that ignored "
+    "committed-but-not-started transfers made early binding about 11% slower, a bigger effect than most early-vs-late gaps.",
+]
 
 
 # --- statistics ---------------------------------------------------------------
@@ -288,8 +352,9 @@ def verdict(d, pols) -> str:
     if {"early", "late"} <= set(pols):
         s = side(d["late_vs_early"])
         parts.append({"lower": "late faster", "higher": "early faster", "tie": "no clear winner"}[s])
-    if "deadline" in pols and {"early", "late"} <= set(pols):
-        s = side(d["dl_vs_best"])
+    dkey = "dm_vs_best" if "deadline_mem" in pols else "dl_vs_best" if "deadline" in pols else None
+    if dkey and {"early", "late"} <= set(pols):
+        s = side(d[dkey])
         parts.append({"lower": "deadline beats both", "higher": "deadline behind the better one",
                       "tie": "deadline ties the better one"}[s])
     elif "jit" in pols and {"early", "late"} <= set(pols):
@@ -306,9 +371,10 @@ def verdict(d, pols) -> str:
 
 # --- chart: paired difference vs early, with 95% CI -----------------------------
 def forest_svg(name: str, cell_keys: list[str], cells: list[dict], pols: list[str]) -> str:
+    dl = ("dm_vs_early", "deadline", "s3", "deadline_mem") if "deadline_mem" in pols else \
+        ("dl_vs_early", "deadline, no memory check", "s3", "deadline")
     series = [(k, n, c) for k, n, c, p in [("late_vs_early", "late", "s2", "late"),
-                                           ("jit_vs_early", "prefill-start", "s4", "jit"),
-                                           ("dl_vs_early", "deadline", "s3", "deadline")]
+                                           ("jit_vs_early", "prefill-start", "s4", "jit"), dl]
               if p in pols and "early" in pols]
     if not series:
         return ""
@@ -375,20 +441,27 @@ TABLE_COMPS = [
     ("jit_vs_early", "Prefill-start vs early"),
     ("jit_vs_best", "Prefill-start vs best of early, late"),
     ("thr_vs_early", "Threshold vs early"),
-    ("dl_vs_early", "Deadline vs early"),
-    ("dl_vs_late", "Deadline vs late"),
-    ("dl_vs_best", "Deadline vs best of early, late"),
+    ("dm_vs_early", "Deadline vs early"),
+    ("dm_vs_late", "Deadline vs late"),
+    ("dm_vs_best", "Deadline vs best of early, late"),
+    ("dl_vs_early", "Deadline, no memory check, vs early"),
+    ("dl_vs_late", "Deadline, no memory check, vs late"),
+    ("dl_vs_best", "Deadline, no memory check, vs best of early, late"),
     ("late_vs_early_p99", "Late vs early, p99"),
-    ("dl_vs_early_p99", "Deadline vs early, p99"),
+    ("dl_vs_early_p99", "Deadline, no memory check, vs early, p99"),
+    ("dm_vs_early_p99", "Deadline vs early, p99"),
 ]
-STREAMING = ("early", "jit", "deadline")
+# With the memory-aware deadline present, keep only the no-check variant's
+# comparison with the better of early and late (the ablation).
+HIDE_WITH_DM = {"dl_vs_early", "dl_vs_late", "dl_vs_early_p99", "jit_vs_best"}
+STREAMING = ("early", "jit", "deadline", "deadline_mem")
 
 
 def table(exp: dict, cell_keys: list[str], cells: list[dict]) -> str:
     name, pols = exp["name"], policies(exp)
     extra = EXTRA.get(name, [])
-    comps = [(k, h) for k, h in TABLE_COMPS
-             if any(not math.isnan(d[k][0]) for d in cells) and not (k == "jit_vs_best" and "deadline" in pols)]
+    hide = HIDE_WITH_DM if "deadline_mem" in pols else {"jit_vs_best"} if "deadline" in pols else set()
+    comps = [(k, h) for k, h in TABLE_COMPS if any(not math.isnan(d[k][0]) for d in cells) and k not in hide]
     stream = [p for p in STREAMING if p in pols]
     has_ref = any(not math.isnan(d["vs_ref"][0]) for d in cells)
     names = " / ".join(POLICY_NAMES[p] for p in pols)
@@ -431,7 +504,7 @@ def table(exp: dict, cell_keys: list[str], cells: list[dict]) -> str:
 
 
 # --- decode memory sweeps: latency vs memory, and memory needed -------------------
-CAP_SERIES = [("early", "s1"), ("late", "s2"), ("deadline", "s3")]
+CAP_SERIES = [("early", "s1"), ("late", "s2"), ("deadline_mem", "s3")]
 
 
 def _cap_groups(cell_keys, cells):
@@ -473,7 +546,7 @@ def _y_ticks(lo: float, hi: float, log: bool) -> list[float]:
 
 def capacity_block(exp: dict, cell_keys: list[str], cells: list[dict]) -> str:
     pols = policies(exp)
-    if CAP_KEY not in cell_keys or "deadline" not in pols:
+    if CAP_KEY not in cell_keys or "deadline_mem" not in pols:
         return ""
     name = exp["name"]
     others, groups = _cap_groups(cell_keys, cells)
@@ -505,7 +578,8 @@ def capacity_block(exp: dict, cell_keys: list[str], cells: list[dict]) -> str:
             sv.append(f'<line class="grid" x1="{ml}" x2="{ml + pw}" y1="{Y(t):.1f}" y2="{Y(t):.1f}"/>')
             sv.append(f'<text class="tick" x="{ml - 6}" y="{Y(t) + 3:.1f}" text-anchor="end">{t:g}</text>')
         for c in caps:
-            sv.append(f'<text class="tick" x="{X(c):.1f}" y="{mt + ph + 14}" text-anchor="middle">{c:g}</text>')
+            anchor = "end" if c == max(caps) else "middle"  # keep the last label clear of the line-end labels
+            sv.append(f'<text class="tick" x="{X(c):.1f}" y="{mt + ph + 14}" text-anchor="{anchor}">{c:g}</text>')
         sv.append(f'<text class="axis-label" x="{ml + pw / 2}" y="{H - 8}" text-anchor="middle">'
                   f'Decode KV memory per instance, GB (log scale)</text>')
         sv.append(f'<text class="axis-label" x="4" y="{mt - 2}">s{" (log)" if log else ""}</text>')
@@ -521,10 +595,14 @@ def capacity_block(exp: dict, cell_keys: list[str], cells: list[dict]) -> str:
                 sv.append(f'<circle class="hit" cx="{a:.1f}" cy="{b:.1f}" r="10" data-tip="{esc(tip)}"/>')
             ends.append([pts[-1][1], POLICY_NAMES[p]])
         ends.sort()
-        for i in range(1, len(ends)):  # keep line-end labels 12 px apart
+        for i in range(1, len(ends)):  # keep line-end labels 12 px apart ...
             ends[i][0] = max(ends[i][0], ends[i - 1][0] + 12)
+        over = ends[-1][0] - (mt + ph - 6)  # ... and above the x-axis labels
+        if over > 0:
+            for e in ends:
+                e[0] -= over
         for yv, lab in ends:
-            sv.append(f'<text class="end-label" x="{ml + pw + 8}" y="{yv + 4:.1f}">{esc(lab)}</text>')
+            sv.append(f'<text class="end-label" x="{ml + pw + 12}" y="{yv + 4:.1f}">{esc(lab)}</text>')
         sv.append("</svg>")
         figs.append(f'<figure class="cap-fig"><figcaption>{esc(title)}</figcaption>{"".join(sv)}</figure>')
     legend = ('<div class="legend">' + "".join(f'<span><i class="sw {c}"></i>{POLICY_NAMES[p]}</span>'
@@ -648,11 +726,11 @@ def main() -> None:
         toc.append(f'<li><a href="#{esc(exp["name"])}">{esc(exp.get("title", exp["name"]))}</a></li>')
         for d in cells:
             lab = ", ".join(f"{k.split('.')[-1]}={d['cell'][k]}" for k in cell_keys)
-            shown = [(k, d[k]) for k in ("late_vs_early", "jit_vs_early", "jit_vs_best", "dl_vs_early",
-                                         "dl_vs_late", "dl_vs_best", "vs_ref") if not math.isnan(d[k][0])]
+            shown = [(k, d[k]) for k in ("late_vs_early", "jit_vs_early", "dl_vs_best", "dm_vs_early",
+                                         "dm_vs_late", "dm_vs_best", "vs_ref") if not math.isnan(d[k][0])]
             print(f"{exp['name']:16s} {lab:50s} " + "  ".join(
                 f"{k} {m * 100:+6.1f} [{lo * 100:+6.1f},{hi * 100:+6.1f}]" for k, (m, lo, hi) in shown))
-        if CAP_KEY in cell_keys and "deadline" in policies(exp):
+        if CAP_KEY in cell_keys and "deadline_mem" in policies(exp):
             _, groups = _cap_groups(cell_keys, cells)
             for g, ds in groups.items():
                 print(f"{exp['name']:16s} memory needed {g}: {memory_needed(ds, policies(exp))}")
@@ -672,9 +750,10 @@ def main() -> None:
       <p class="lede">{len(parts)} experiments, {total} simulation runs. Policies:
       <b>early</b> (bind on arrival, stream KV), <b>late</b> (bind after prefill, send all KV),
       <b>threshold</b> (early iff estimated rho ≥ 1), <b>prefill-start</b> (bind when prefill starts,
-      stream KV) and <b>deadline</b> (bind during prefill, one and a half estimated transfer times before it
-      ends, and stream). The first eight experiments compare the first four; the decode-memory experiments
-      compare early, late, prefill-start and deadline.</p>
+      stream KV) and <b>deadline</b>: bind during prefill, one and a half estimated transfer times before it
+      ends, and stream, but only if the chosen decode instance has free KV memory then; otherwise bind at
+      prefill end like late. Without that memory check it is shown as <b>deadline, no memory check</b>.
+      Not every experiment runs every policy.</p>
       {f'<ul class="summary-list">{heads}</ul>' if heads else ''}
     </header>
     <section id="method">
